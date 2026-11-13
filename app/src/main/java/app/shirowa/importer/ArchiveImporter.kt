@@ -71,14 +71,14 @@ class ArchiveImporter(private val resolver: ContentResolver, private val filesDi
         val archive = Archive(archiveFile)
         try {
             val headers = archive.fileHeaders
-                .filter { !it.isDirectory && isImage(it.fileNameString) && safeEntry(it.fileNameString) }
-                .sortedWith(compareByNatural { it.fileNameString.substringAfterLast('/') })
+                .filter { !it.isDirectory && isImage(it.fileName) && safeEntry(it.fileName) }
+                .sortedWith(compareByNatural { it.fileName.substringAfterLast('/') })
             headers.forEachIndexed { index, header ->
                 require(index < MAX_PAGES) { "Archive contains too many pages (limit: $MAX_PAGES)." }
                 require(header.fullUnpackSize <= MAX_PAGE_BYTES) { "An archive page exceeds the 100 MB limit." }
                 totalBytes += header.fullUnpackSize
                 require(totalBytes <= MAX_TOTAL_BYTES) { "Archive exceeds Shirowa's 1 GB extraction limit." }
-                val target = File(output, "%05d_%s".format(index, File(header.fileNameString).name))
+                val target = File(output, "%05d_%s".format(index, File(header.fileName).name))
                 FileOutputStream(target).use { archive.extractFile(header, it) }
                 pages += target
             }
