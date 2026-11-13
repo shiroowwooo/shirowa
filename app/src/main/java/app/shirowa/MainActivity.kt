@@ -332,12 +332,212 @@ private fun DownloadDialog(
 
 @Composable
 private fun BrowseScreen(modifier: Modifier) {
-    Column(modifier.fillMaxSize()) {
-        Header("Browse", "Connect authorized catalog providers")
-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.Explore, null, tint = Accent, modifier = Modifier.size(48.dp)); Spacer(Modifier.height(12.dp))
-            Text("No source providers connected"); Text("Local archive reading is ready. Online catalog adapters are a separate integration.", color = Muted)
+    val provider = remember { MangaDexProvider() }
+    val scope = rememberCoroutineScope()
+
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<SourceTitle>>(emptyList()) }
+    var selected by remember { mutableStateOf<SourceTitle?>(null) }
+    var chapters by remember { mutableStateOf<List<SourceChapter>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun search() {
+        loading = true
+        error = null
+        selected = null
+        chapters = emptyList()
+
+        scope.launch {
+            try {
+                results = provider.search(query)
+                if (results.isEmpty()) error = "No manga found."
+            } catch (e: Exception) {
+                error = e.message ?: "Could not connect to MangaDex."
+            } finally {
+                loading = false
+            }
         }
+    }
+
+    fun openTitle(title: SourceTitle) {
+        selected = title
+        chapters = emptyList()
+        loading = true
+        error = null
+
+        scope.launch {
+            try {
+                chapters = provider.chapters(title.id)
+                if (chapters.isEmpty()) error = "No English chapters found."
+            } catch (e: Exception) {
+                error = e.message ?: "Could not load chapters."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    Column(modifier.fillMaxSize()) {
+        Header(
+            "Browse",
+            "Discover manga · Powered by MangaDex"
+        )
+
+        if (selected == null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("Search manga") }
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { search() },
+                    enabled = !loading
+                ) {
+                    Text("Search")
+                }
+            }
+
+            TextButton(
+                onClick = {
+                    query = ""
+                    search()
+                },
+                enabled = !loading,
+                modifier = Modifier.padding(start = 12.dp)
+            ) {
+                Text("Popular manga")
+            }
+
+            if (loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+
+            error?.let {
+                Text(
+                    it,
+                    color = Muted,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                items(results, key = { it.id }) { manga ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { openTitle(manga) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!manga.coverUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = manga.coverUrl,
+                                contentDescription = manga.title,
+                                modifier = Modifier.size(76.dp, 106.dp),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Box(
+                                Modifier
+                                    .size(76.dp, 106.dp)
+                                    .background(Panel),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.MenuBook, null, tint = Muted)
+                            }
+                        }
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                manga.title,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                manga.description.ifBlank {
+                                    "No description available."
+                                },
+                                color = Muted,
+                                maxLines = 3,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Panel)
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    selected = null
+                    chapters = emptyList()
+                    error = null
+                }) {
+                    Icon(Icons.Default.ArrowBack, "Back to results")
+                }
+                Text(
+                    selected!!.title,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                selected!!.description.ifBlank {
+                    "No description available."
+                },
+                color = Muted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+
+            Text(
+                "English chapters",
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(16.dp)
+            )
+
+            if (loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+
+            error?.let {
+                Text(it, color = Muted, modifier = Modifier.padding(16.dp))
+            }
+
+            LazyColumn(Modifier.weight(1f)) {
+                items(chapters, key = { it.id }) { chapter ->
+                    ListItem(
+                        headlineContent = { Text(chapter.name) },
+                        supportingContent = {
+                            Text("MangaDex · English")
+                        }
+                    )
+                    HorizontalDivider(color = Panel)
+                }
+            }
+        }
+
+        Text(
+            "Catalog and chapter information provided by MangaDex.",
+            color = Muted,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(12.dp)
+        )
     }
 }
 
