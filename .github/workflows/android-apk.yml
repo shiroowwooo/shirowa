@@ -20,7 +20,7 @@ jobs:
       - name: Check out requested Shirowa version
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: main
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
