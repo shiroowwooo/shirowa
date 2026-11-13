@@ -339,6 +339,9 @@ private fun BrowseScreen(modifier: Modifier) {
     var results by remember { mutableStateOf<List<SourceTitle>>(emptyList()) }
     var selected by remember { mutableStateOf<SourceTitle?>(null) }
     var chapters by remember { mutableStateOf<List<SourceChapter>>(emptyList()) }
+    var readingChapter by remember { mutableStateOf<SourceChapter?>(null) }
+    var pageUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pageIndex by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -346,6 +349,7 @@ private fun BrowseScreen(modifier: Modifier) {
         loading = true
         error = null
         selected = null
+        readingChapter = null
         chapters = emptyList()
 
         scope.launch {
@@ -362,6 +366,7 @@ private fun BrowseScreen(modifier: Modifier) {
 
     fun openTitle(title: SourceTitle) {
         selected = title
+        readingChapter = null
         chapters = emptyList()
         loading = true
         error = null
@@ -376,6 +381,31 @@ private fun BrowseScreen(modifier: Modifier) {
                 loading = false
             }
         }
+    }
+
+    fun openChapter(chapter: SourceChapter) {
+        readingChapter = chapter
+        pageUrls = emptyList()
+        pageIndex = 0
+        loading = true
+        error = null
+
+        scope.launch {
+            try {
+                pageUrls = provider.pages(chapter.id)
+                if (pageUrls.isEmpty()) error = "No readable pages found."
+            } catch (e: Exception) {
+                error = e.message ?: "Could not load chapter pages."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun moveChapter(direction: Int) {
+        val current = chapters.indexOfFirst { it.id == readingChapter?.id }
+        val next = current + direction
+        if (next in chapters.indices) openChapter(chapters[next])
     }
 
     Column(modifier.fillMaxSize()) {
@@ -421,11 +451,7 @@ private fun BrowseScreen(modifier: Modifier) {
             }
 
             error?.let {
-                Text(
-                    it,
-                    color = Muted,
-                    modifier = Modifier.padding(16.dp)
-                )
+                Text(it, color = Muted, modifier = Modifier.padding(16.dp))
             }
 
             LazyColumn(
@@ -461,10 +487,7 @@ private fun BrowseScreen(modifier: Modifier) {
                         Spacer(Modifier.width(12.dp))
 
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                manga.title,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Text(manga.title, fontWeight = FontWeight.SemiBold)
                             Text(
                                 manga.description.ifBlank {
                                     "No description available."
@@ -476,6 +499,101 @@ private fun BrowseScreen(modifier: Modifier) {
                         }
                     }
                     HorizontalDivider(color = Panel)
+                }
+            }
+        } else if (readingChapter != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    readingChapter = null
+                    pageUrls = emptyList()
+                    error = null
+                }) {
+                    Icon(Icons.Default.ArrowBack, "Back to chapters")
+                }
+
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        selected!!.title,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                    Text(
+                        readingChapter!!.name,
+                        color = Muted,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+
+                IconButton(
+                    onClick = { moveChapter(-1) },
+                    enabled = chapters.indexOfFirst { it.id == readingChapter!!.id } > 0
+                ) {
+                    Icon(Icons.Default.ChevronLeft, "Previous chapter")
+                }
+
+                IconButton(
+                    onClick = { moveChapter(1) },
+                    enabled = chapters.indexOfFirst { it.id == readingChapter!!.id } < chapters.lastIndex
+                ) {
+                    Icon(Icons.Default.ChevronRight, "Next chapter")
+                }
+            }
+
+            if (loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+
+            error?.let {
+                Text(it, color = Muted, modifier = Modifier.padding(16.dp))
+            }
+
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                val imageUrl = pageUrls.getOrNull(pageIndex)
+                if (imageUrl != null) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = "Manga page ${pageIndex + 1}",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                } else if (!loading && error == null) {
+                    Text("No readable pages in this chapter.", color = Muted)
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().background(Panel).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TextButton(
+                    onClick = { if (pageIndex > 0) pageIndex-- },
+                    enabled = pageIndex > 0
+                ) {
+                    Text("Previous page")
+                }
+
+                Text(
+                    "${if (pageUrls.isEmpty()) 0 else pageIndex + 1} / ${pageUrls.size}",
+                    color = Muted
+                )
+
+                TextButton(
+                    onClick = {
+                        if (pageIndex < pageUrls.lastIndex) pageIndex++
+                    },
+                    enabled = pageIndex < pageUrls.lastIndex
+                ) {
+                    Text("Next page")
                 }
             }
         } else {
@@ -525,6 +643,9 @@ private fun BrowseScreen(modifier: Modifier) {
                         headlineContent = { Text(chapter.name) },
                         supportingContent = {
                             Text("MangaDex · English")
+                        },
+                        modifier = Modifier.clickable {
+                            openChapter(chapter)
                         }
                     )
                     HorizontalDivider(color = Panel)
