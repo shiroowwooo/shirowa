@@ -115,36 +115,53 @@ class MangaDexProvider : SourceProvider {
         }
     }
 
+
     override suspend fun chapters(titleId: String): List<SourceChapter> {
-        val response = request(
-            "/manga/$titleId/feed" +
-                "?limit=100" +
-                "&translatedLanguage%5B%5D=en" +
-                "&contentRating%5B%5D=safe" +
-                "&order%5Bchapter%5D=desc"
-        )
+        val allChapters = mutableListOf<SourceChapter>()
+        var offset = 0
+        val limit = 500
 
-        val data = response.optJSONArray("data") ?: return emptyList()
-
-        return (0 until data.length()).mapNotNull { index ->
-            val chapter = data.optJSONObject(index) ?: return@mapNotNull null
-            val attributes = chapter.optJSONObject("attributes")
-                ?: return@mapNotNull null
-
-            val numberText = attributes.optString("chapter")
-            val number = numberText.toFloatOrNull()
-            val title = attributes.optString("title")
-
-            SourceChapter(
-                id = chapter.optString("id"),
-                name = when {
-                    title.isNotBlank() -> title
-                    number != null -> "Chapter $number"
-                    else -> "Chapter"
-                },
-                number = number
+        while (true) {
+            val response = request(
+                "/manga/$titleId/feed" +
+                    "?limit=$limit" +
+                    "&offset=$offset" +
+                    "&translatedLanguage%5B%5D=en" +
+                    "&contentRating%5B%5D=safe" +
+                    "&order%5Bchapter%5D=desc"
             )
+
+            val data = response.optJSONArray("data") ?: break
+            if (data.length() == 0) break
+
+            for (index in 0 until data.length()) {
+                val chapter = data.optJSONObject(index) ?: continue
+                val attributes = chapter.optJSONObject("attributes") ?: continue
+
+                val numberText = attributes.optString("chapter")
+                val number = numberText.toFloatOrNull()
+                val title = attributes.optString("title")
+
+                allChapters.add(
+                    SourceChapter(
+                        id = chapter.optString("id"),
+                        name = when {
+                            title.isNotBlank() -> title
+                            number != null -> "Chapter $number"
+                            else -> "Chapter"
+                        },
+                        number = number
+                    )
+                )
+            }
+
+            offset += data.length()
+
+            val total = response.optInt("total", offset)
+            if (offset >= total) break
         }
+
+        return allChapters
     }
 
     override suspend fun pages(chapterId: String): List<String> {
