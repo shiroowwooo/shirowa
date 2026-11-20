@@ -108,8 +108,8 @@ class ArchiveImporter(private val resolver: ContentResolver, private val filesDi
             val headers = archive.fileHeaders
             ArchiveImportPolicy.checkEntryCount(headers.size)
             val candidates = headers.filter {
-                !it.isDirectory && ArchiveImportPolicy.isSafeImageEntry(it.fileNameString, Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-            }.sortedWith { a, b -> ArchiveEntrySafety.compareNatural(a.fileNameString, b.fileNameString) }
+                !it.isDirectory && ArchiveImportPolicy.isSafeImageEntry(it.fileName, Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            }.sortedWith { a, b -> ArchiveEntrySafety.compareNatural(a.fileName, b.fileName) }
             ArchiveImportPolicy.checkPageCount(candidates.size)
             candidates.forEachIndexed { index, header ->
                 val declared = header.fullUnpackSize
@@ -120,7 +120,7 @@ class ArchiveImporter(private val resolver: ContentResolver, private val filesDi
                 val limitMessage = if (remaining < ArchiveImportPolicy.MAX_PAGE_BYTES) {
                     "Archive exceeds Shirowa's 1 GB extraction limit."
                 } else "An archive page exceeds the 100 MB limit."
-                val target = File(output, "%05d_%s".format(index, ArchiveImportPolicy.safeLeafName(header.fileNameString)))
+                val target = File(output, "%05d_%s".format(index, ArchiveImportPolicy.safeLeafName(header.fileName)))
                 FileOutputStream(target).use { rawOutput ->
                     val bounded = LimitedOutputStream(rawOutput, limit, limitMessage)
                     archive.extractFile(header, bounded)

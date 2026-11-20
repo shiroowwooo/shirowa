@@ -56,6 +56,7 @@ import app.shirowa.importer.ArchiveImporter
 import app.shirowa.importer.ArchiveEntrySafety
 import app.shirowa.prefs.ReaderPreferences
 import app.shirowa.prefs.ReaderSettings
+import app.shirowa.reader.readerProgress
 import app.shirowa.reader.ReaderImagePolicy
 import app.shirowa.reader.TallImageBounds
 import app.shirowa.reader.TallImageRegionDecoder
@@ -200,18 +201,19 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                     },
                     onDownload = { downloadTarget = selected },
                     onDeleteChapter = { chapter ->
+                        val current = selected!!
                         scope.launch {
                             repository.deleteChapterAndUpdateManga(chapter.mangaId, chapter.id, chapter.name)
                             ChapterFileStore.delete(context.filesDir, chapter)
                             repository.getDownload(chapter.id)?.let { repository.deleteDownload(chapter.id) }
-                            val remaining = repository.getChapters(item.id)
-                            val clearedProgress = item.lastReadChapterId == chapter.id ||
-                                (item.lastReadChapterId.isBlank() && item.lastReadChapter == chapter.name)
-                            selected = item.copy(
+                            val remaining = repository.getChapters(current.id)
+                            val clearedProgress = current.lastReadChapterId == chapter.id ||
+                                (current.lastReadChapterId.isBlank() && current.lastReadChapter == chapter.name)
+                            selected = current.copy(
                                 latestChapter = remaining.maxByOrNull { it.importedAt }?.name.orEmpty(),
-                                lastReadChapter = if (clearedProgress) "" else item.lastReadChapter,
-                                lastReadChapterId = if (clearedProgress) "" else item.lastReadChapterId,
-                                lastReadAt = if (clearedProgress) 0L else item.lastReadAt
+                                lastReadChapter = if (clearedProgress) "" else current.lastReadChapter,
+                                lastReadChapterId = if (clearedProgress) "" else current.lastReadChapterId,
+                                lastReadAt = if (clearedProgress) 0L else current.lastReadAt
                             )
                             notice = "Deleted ${chapter.name}"
                         }
