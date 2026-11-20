@@ -1,23 +1,30 @@
 package app.shirowa
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.content.pm.PackageManager
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -26,42 +33,63 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import app.shirowa.data.*
+import app.shirowa.downloads.DownloadCheckpoint
+import app.shirowa.downloads.OfflineDownloadScheduler
 import app.shirowa.importer.ArchiveImporter
-import app.shirowa.importer.OfflinePageDownloader
+import app.shirowa.importer.ArchiveEntrySafety
 import app.shirowa.prefs.ReaderPreferences
 import app.shirowa.prefs.ReaderSettings
+import app.shirowa.reader.ReaderImagePolicy
+import app.shirowa.reader.TallImageBounds
+import app.shirowa.reader.TallImageRegionDecoder
+import app.shirowa.reader.TallImageTilePlan
+import app.shirowa.reader.TallImageTileRegion
+import app.shirowa.storage.ChapterFileStore
+import app.shirowa.storage.StorageUsage
+import app.shirowa.storage.StorageUsageSummary
+import app.shirowa.storage.LibraryBackupService
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.util.UUID
 import java.io.File
+import java.net.URI
 
 private val Ink = Color(0xFF101116)
 private val Panel = Color(0xFF1A1C24)
 private val Accent = Color(0xFFB69CFF)
 private val Muted = Color(0xFF9A9BA8)
-private val MIGRATION_1_2 = object : Migration(1, 2) {
-    override fun migrate(db: SupportSQLiteDatabase) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS chapters (id TEXT NOT NULL, mangaId TEXT NOT NULL, name TEXT NOT NULL, pagePaths TEXT NOT NULL, currentPage INTEGER NOT NULL, importedAt INTEGER NOT NULL, PRIMARY KEY(id))")
-        db.execSQL("CREATE INDEX IF NOT EXISTS index_chapters_mangaId ON chapters(mangaId)")
-    }
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = Room.databaseBuilder(applicationContext, ShirowaDatabase::class.java, "shirowa.db")
-            .addMigrations(MIGRATION_1_2).build()
-        val repository = LibraryRepository(db.libraryDao(), db.chapterDao())
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+        val repository = LibraryRepository(db)
         setContent { ShirowaApp(repository, ReaderPreferences(applicationContext)) }
     }
 }
@@ -73,21 +101,76 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
     var reading by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var downloadTarget by remember { mutableStateOf<LibraryItem?>(null) }
+    var chapterImportTarget by remember { mutableStateOf<LibraryItem?>(null) }
+    var requestedChapterId by remember { mutableStateOf<String?>(null) }
     val library by repository.library().collectAsState(initial = emptyList())
+    val history by repository.history().collectAsState(initial = emptyList())
+    val downloads by repository.downloads().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val backupService = remember { LibraryBackupService(context.filesDir, context.contentResolver, repository, preferences) }
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            notice = "Exporting library backup…"
+            try {
+                val result = backupService.export(uri)
+                notice = "Backup exported · ${result.titleCount} titles, ${result.chapterCount} chapters, ${result.pageCount} pages (${formatStorageBytes(result.pageBytes)})."
+            } catch (failure: Exception) {
+                notice = "Backup export failed: ${failure.message ?: "unknown error"}. The destination may contain a partial ZIP; delete it before retrying."
+            }
+        }
+    }
+    val backupRestoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            notice = "Restoring backup…"
+            try {
+                val result = backupService.restore(uri)
+                notice = if (result.settingsRestored) {
+                    "Backup restored · ${result.titleCount} titles, ${result.chapterCount} chapters, ${result.pageCount} pages (${formatStorageBytes(result.pageBytes)}). Existing library entries were kept."
+                } else {
+                    "Library restored (${result.titleCount} titles, ${result.chapterCount} chapters), but reader settings could not be saved. Existing entries were kept."
+                }
+            } catch (failure: Exception) {
+                notice = "Restore failed: ${failure.message ?: "unknown error"}. If failure occurred after database commit, restored titles may already be in your library; check before retrying."
+            }
+        }
+    }
     val importer = remember { ArchiveImporter(context.contentResolver, context.filesDir) }
-    val downloader = remember { OfflinePageDownloader(context.filesDir) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             try {
                 val name = context.displayName(uri) ?: "Imported.cbz"
                 val (manga, chapter) = importer.import(uri, name)
-                repository.add(manga)
-                repository.addChapter(chapter)
+                try {
+                    repository.addImported(manga, chapter)
+                } catch (failure: Exception) {
+                    importer.discard(chapter)
+                    throw failure
+                }
                 notice = "Imported ${manga.title} · ${chapter.pages().size} pages"
             } catch (e: Exception) {
                 notice = e.message ?: "Import failed"
+            }
+        }
+    }
+    val chapterPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val target = chapterImportTarget
+        chapterImportTarget = null
+        if (uri != null && target != null) scope.launch {
+            try {
+                val name = context.displayName(uri) ?: "Chapter.cbz"
+                val chapter = importer.importChapter(uri, name, target.id)
+                try {
+                    repository.addChapterToManga(chapter)
+                } catch (failure: Exception) {
+                    importer.discard(chapter)
+                    throw failure
+                }
+                selected = target.copy(latestChapter = chapter.name)
+                notice = "Added ${chapter.name} · ${chapter.pages().size} pages to ${target.title}"
+            } catch (e: Exception) {
+                notice = e.message ?: "Chapter import failed"
             }
         }
     }
@@ -100,15 +183,39 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
         Surface(Modifier.fillMaxSize(), color = Ink) {
             when {
                 reading && selected != null -> ReaderScreen(
-                    item = selected!!, repository = repository, preferences = preferences,
-                    onBack = { reading = false }
+                    item = selected!!, initialChapterId = requestedChapterId,
+                    repository = repository, preferences = preferences,
+                    onBack = { reading = false },
+                    onChapterChanged = { chapterId, chapterName -> selected = selected?.copy(lastReadChapter = chapterName, lastReadChapterId = chapterId) }
                 )
                 selected != null -> DetailScreen(
                     item = selected!!,
                     chapters = repository.chapters(selected!!.id).collectAsState(initial = emptyList()).value,
                     onBack = { selected = null },
-                    onRead = { reading = true },
+                    onRead = { requestedChapterId = null; reading = true },
+                    onReadChapter = { chapterId -> requestedChapterId = chapterId; reading = true },
+                    onAddChapter = {
+                        chapterImportTarget = selected
+                        chapterPicker.launch(arrayOf("application/zip", "application/x-rar-compressed", "application/vnd.rar", "*/*"))
+                    },
                     onDownload = { downloadTarget = selected },
+                    onDeleteChapter = { chapter ->
+                        scope.launch {
+                            repository.deleteChapterAndUpdateManga(chapter.mangaId, chapter.id, chapter.name)
+                            ChapterFileStore.delete(context.filesDir, chapter)
+                            repository.getDownload(chapter.id)?.let { repository.deleteDownload(chapter.id) }
+                            val remaining = repository.getChapters(item.id)
+                            val clearedProgress = item.lastReadChapterId == chapter.id ||
+                                (item.lastReadChapterId.isBlank() && item.lastReadChapter == chapter.name)
+                            selected = item.copy(
+                                latestChapter = remaining.maxByOrNull { it.importedAt }?.name.orEmpty(),
+                                lastReadChapter = if (clearedProgress) "" else item.lastReadChapter,
+                                lastReadChapterId = if (clearedProgress) "" else item.lastReadChapterId,
+                                lastReadAt = if (clearedProgress) 0L else item.lastReadAt
+                            )
+                            notice = "Deleted ${chapter.name}"
+                        }
+                    },
                     onFavorite = {
                         val item = selected!!
                         scope.launch { repository.favorite(item.id, !item.isFavorite) }
@@ -120,12 +227,13 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                     snackbarHost = { SnackbarHost(remember { SnackbarHostState() }) },
                     bottomBar = {
                         NavigationBar(containerColor = Panel) {
-                            listOf("Library", "Browse", "History", "Settings").forEach { label ->
+                            listOf("Library", "Browse", "History", "Downloads", "Settings").forEach { label ->
                                 NavigationBarItem(
                                     selected = tab == label, onClick = { tab = label },
                                     icon = { Icon(when (label) {
                                         "Browse" -> Icons.Default.Explore
                                         "History" -> Icons.Default.History
+                                        "Downloads" -> Icons.Default.Download
                                         "Settings" -> Icons.Default.Settings
                                         else -> Icons.Default.CollectionsBookmark
                                     }, contentDescription = label) }, label = { Text(label) }
@@ -138,20 +246,52 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                         "Library" -> LibraryScreen(library, Modifier.padding(padding),
                             onSelect = { selected = it }, onImport = { picker.launch(arrayOf("*/*")) })
                         "Browse" -> BrowseScreen(Modifier.padding(padding))
-                        "History" -> HistoryScreen(library, Modifier.padding(padding), onSelect = { selected = it })
-                        else -> SettingsScreen(Modifier.padding(padding), preferences)
+                        "History" -> HistoryScreen(history, Modifier.padding(padding), onSelect = { selected = it })
+                        "Downloads" -> DownloadsScreen(
+                            downloads = downloads,
+                            modifier = Modifier.padding(padding),
+                            onPause = { id ->
+                                OfflineDownloadScheduler.pause(context, id)
+                                scope.launch { repository.pauseDownload(id) }
+                            },
+                            onRetry = { task ->
+                                scope.launch {
+                                    repository.setDownloadStatus(task.id, DownloadStatus.QUEUED)
+                                    OfflineDownloadScheduler.resume(context, task.id)
+                                }
+                            },
+                            onDelete = { task ->
+                                OfflineDownloadScheduler.cancel(context, task.id)
+                                scope.launch {
+                                    repository.getChapters(task.mangaId).firstOrNull { it.id == task.id }?.let { chapter ->
+                                        repository.deleteChapterAndUpdateManga(task.mangaId, chapter.id, chapter.name)
+                                        ChapterFileStore.delete(context.filesDir, chapter)
+                                    } ?: ChapterFileStore.deleteDownload(context.filesDir, task.id)
+                                    repository.deleteDownload(task.id)
+                                }
+                            }
+                        )
+                        else -> SettingsScreen(
+                            Modifier.padding(padding), preferences,
+                            onExportBackup = { backupExportLauncher.launch("Shirowa-Backup.zip") },
+                            onRestoreBackup = { backupRestoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
+                        )
                     }
                 }
             }
             if (downloadTarget != null) {
                 DownloadDialog(
                     item = downloadTarget!!,
-                    downloader = downloader,
                     repository = repository,
                     onDismiss = { downloadTarget = null },
-                    onComplete = { chapterName, pageCount ->
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onQueued = { chapterName, pageCount ->
                         downloadTarget = null
-                        notice = "Downloaded $chapterName · $pageCount pages are available offline"
+                        notice = "Queued $chapterName · $pageCount pages. The download continues in the background."
                     }
                 )
             }
@@ -221,7 +361,23 @@ private fun LibraryRow(item: LibraryItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DetailScreen(item: LibraryItem, chapters: List<ChapterEntity>, onBack: () -> Unit, onRead: () -> Unit, onDownload: () -> Unit, onFavorite: () -> Unit) {
+private fun DetailScreen(
+    item: LibraryItem,
+    chapters: List<ChapterEntity>,
+    onBack: () -> Unit,
+    onRead: () -> Unit,
+    onReadChapter: (String) -> Unit,
+    onAddChapter: () -> Unit,
+    onDownload: () -> Unit,
+    onDeleteChapter: (ChapterEntity) -> Unit,
+    onFavorite: () -> Unit
+) {
+    var pendingDelete by remember(item.id) { mutableStateOf<ChapterEntity?>(null) }
+    val orderedChapters = remember(chapters) {
+        chapters.sortedWith { a, b -> ArchiveEntrySafety.compareNatural(a.name, b.name) }
+    }
+    val hasSavedProgress = orderedChapters.any { it.id == item.lastReadChapterId } ||
+        (item.lastReadChapterId.isBlank() && item.lastReadChapter.isNotBlank() && orderedChapters.any { it.name == item.lastReadChapter })
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }; Text("TITLE DETAILS", color = Muted)
@@ -229,42 +385,83 @@ private fun DetailScreen(item: LibraryItem, chapters: List<ChapterEntity>, onBac
         Box(Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 20.dp).background(Color(0xFF302B40), RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.AutoStories, null, tint = Accent, modifier = Modifier.size(64.dp))
         }
-        Column(Modifier.padding(22.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(22.dp)) {
             Text(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(item.sourceName, color = Accent); Spacer(Modifier.height(12.dp))
             Text(item.description.ifBlank { "No description available." }, color = Muted)
             Spacer(Modifier.height(18.dp)); Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onRead, enabled = chapters.isNotEmpty(), modifier = Modifier.weight(1f)) { Icon(Icons.Default.PlayArrow, null); Text("  Read") }
+                Button(onClick = onRead, enabled = chapters.isNotEmpty(), modifier = Modifier.weight(1f)) {
+                    Icon(if (hasSavedProgress) Icons.Default.PlayArrow else Icons.Default.PlayCircleOutline, null)
+                    Text(if (hasSavedProgress) "  Continue" else "  Start reading")
+                }
                 OutlinedButton(onClick = onDownload) { Icon(Icons.Default.Download, null); Text("  Download") }
                 OutlinedButton(onClick = onFavorite) { Icon(if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null) }
             }
-            Spacer(Modifier.height(22.dp)); Text("CHAPTERS  ·  ${chapters.size}", color = Muted, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(22.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("CHAPTERS  ·  ${chapters.size}", color = Muted, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onAddChapter) { Icon(Icons.Default.Add, null); Text(" Add chapter") }
+            }
             if (chapters.isEmpty()) Text("Import a CBZ/CBR archive to add chapters.", color = Muted, modifier = Modifier.padding(top = 12.dp))
-            chapters.forEach { chapter -> Text("${chapter.name}  ·  ${chapter.pages().size} pages", modifier = Modifier.padding(vertical = 10.dp)) }
+            orderedChapters.forEach { chapter ->
+                val pageCount = chapter.pages().size
+                val progress = readerProgress(chapter.currentPage, pageCount)
+                val isLastRead = chapter.id == item.lastReadChapterId ||
+                    (item.lastReadChapterId.isBlank() && chapter.name == item.lastReadChapter)
+                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(chapter.name, fontWeight = FontWeight.Medium)
+                            if (isLastRead) Text("LAST READ", color = Accent, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text("Page ${progress.pageNumber} / $pageCount · ${progress.percent}%", color = Muted, style = MaterialTheme.typography.labelSmall)
+                        if (pageCount > 0) {
+                            LinearProgressIndicator(
+                                progress = progress.fraction,
+                                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                                trackColor = Color(0xFF343642)
+                            )
+                        }
+                    }
+                    TextButton(onClick = { onReadChapter(chapter.id) }) { Text(if (isLastRead) "Continue" else "Read") }
+                    IconButton(onClick = { pendingDelete = chapter }) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete ${chapter.name}", tint = Muted)
+                    }
+                }
+            }
         }
+    }
+    pendingDelete?.let { chapter ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete chapter?") },
+            text = { Text("${chapter.name} and its locally stored pages will be deleted from this device.") },
+            confirmButton = {
+                TextButton(onClick = { pendingDelete = null; onDeleteChapter(chapter) }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Keep") } }
+        )
     }
 }
 
 @Composable
 private fun DownloadDialog(
     item: LibraryItem,
-    downloader: OfflinePageDownloader,
     repository: LibraryRepository,
     onDismiss: () -> Unit,
-    onComplete: (String, Int) -> Unit
+    onRequestNotificationPermission: () -> Unit,
+    onQueued: (String, Int) -> Unit
 ) {
     var chapterName by remember(item.id) { mutableStateOf("Chapter 1") }
     var urlsText by remember(item.id) { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
-    var completed by remember { mutableIntStateOf(0) }
-    var total by remember { mutableIntStateOf(0) }
-    var running by remember { mutableStateOf(false) }
+    var queueing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var job by remember { mutableStateOf<Job?>(null) }
+    val context = LocalContext.current
     val urls = urlsText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
 
     AlertDialog(
-        onDismissRequest = { if (!running) onDismiss() },
+        onDismissRequest = { if (!queueing) onDismiss() },
         title = { Text("Download for offline reading") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -279,411 +476,299 @@ private fun DownloadDialog(
                     maxLines = 7,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (running) {
-                    LinearProgressIndicator(progress = { if (total == 0) 0f else completed.toFloat() / total }, modifier = Modifier.fillMaxWidth())
-                    Text("Downloading $completed / $total pages", color = Muted)
-                }
-                status?.let { Text(it, color = if (running) Muted else MaterialTheme.colorScheme.error) }
-                Text("HTTPS only · up to 500 pages · 100 MB per page", color = Muted, style = MaterialTheme.typography.labelSmall)
+                status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Text("HTTPS only · up to 500 pages · 100 MB per page · background queue", color = Muted, style = MaterialTheme.typography.labelSmall)
             }
         },
         confirmButton = {
-            if (running) TextButton(onClick = { job?.cancel() }) { Text("Cancel") }
-            else Button(
-                enabled = chapterName.isNotBlank() && urls.isNotEmpty(),
+            Button(
+                enabled = !queueing && chapterName.isNotBlank() && urls.isNotEmpty(),
                 onClick = {
                     val cleanName = chapterName.trim()
-                    running = true
-                    completed = 0
-                    total = urls.size
-                    status = null
-                    job = scope.launch {
-                        try {
+                    val invalid = urls.firstOrNull { raw ->
+                        runCatching {
+                            val uri = URI(raw)
+                            !uri.scheme.equals("https", true) || uri.host.isNullOrBlank()
+                        }.getOrDefault(true)
+                    }
+                    if (invalid != null) {
+                        status = "Every page URL must be a valid HTTPS URL."
+                    } else if (urls.size > 500) {
+                        status = "A chapter can contain at most 500 pages."
+                    } else {
+                        onRequestNotificationPermission()
+                        queueing = true
+                        status = null
+                        scope.launch {
                             val id = UUID.randomUUID().toString()
-                            val pages = downloader.downloadChapter(id, urls) { done, count ->
-                                completed = done
-                                total = count
+                            try {
+                                val task = DownloadEntity(
+                                    id = id,
+                                    mangaId = item.id,
+                                    mangaTitle = item.title,
+                                    chapterName = cleanName,
+                                    pageUrls = urls.joinToString("\n"),
+                                    totalPages = urls.size
+                                )
+                                repository.addDownload(task)
+                                OfflineDownloadScheduler.enqueue(context, id)
+                                onQueued(cleanName, urls.size)
+                            } catch (failure: Exception) {
+                                repository.deleteDownload(id)
+                                status = failure.message ?: "Could not queue download."
+                                queueing = false
                             }
-                            val chapter = ChapterEntity(
-                                id = id,
-                                mangaId = item.id,
-                                name = cleanName,
-                                pagePaths = pages.joinToString("\n") { it.absolutePath }
-                            )
-                            repository.addChapter(chapter)
-                            repository.add(item.copy(latestChapter = cleanName))
-                            onComplete(cleanName, pages.size)
-                        } catch (failure: kotlinx.coroutines.CancellationException) {
-                            status = "Download cancelled. Partial files were removed."
-                        } catch (failure: Exception) {
-                            status = failure.message ?: "Download failed."
-                        } finally {
-                            running = false
                         }
                     }
                 }
-            ) { Text("Download ${urls.size} pages") }
+            ) { Text(if (queueing) "Adding…" else "Add to downloads") }
         },
-        dismissButton = {
-            if (!running) TextButton(onClick = onDismiss) { Text("Close") }
-        }
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !queueing) { Text("Close") } }
     )
 }
 
 @Composable
 private fun BrowseScreen(modifier: Modifier) {
-    val provider = remember { MangaDexProvider() }
-    val scope = rememberCoroutineScope()
-
-    var query by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<SourceTitle>>(emptyList()) }
-    var selected by remember { mutableStateOf<SourceTitle?>(null) }
-    var chapters by remember { mutableStateOf<List<SourceChapter>>(emptyList()) }
-    var readingChapter by remember { mutableStateOf<SourceChapter?>(null) }
-    var pageUrls by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pageIndex by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    fun search() {
-        loading = true
-        error = null
-        selected = null
-        readingChapter = null
-        chapters = emptyList()
-
-        scope.launch {
-            try {
-                results = provider.search(query)
-                if (results.isEmpty()) error = "No manga found."
-            } catch (e: Exception) {
-                error = e.message ?: "Could not connect to MangaDex."
-            } finally {
-                loading = false
-            }
-        }
-    }
-
-    fun openTitle(title: SourceTitle) {
-        selected = title
-        readingChapter = null
-        chapters = emptyList()
-        loading = true
-        error = null
-
-        scope.launch {
-            try {
-                chapters = provider.chapters(title.id)
-                if (chapters.isEmpty()) error = "No English chapters found."
-            } catch (e: Exception) {
-                error = e.message ?: "Could not load chapters."
-            } finally {
-                loading = false
-            }
-        }
-    }
-
-    fun openChapter(chapter: SourceChapter) {
-        readingChapter = chapter
-        pageUrls = emptyList()
-        pageIndex = 0
-        loading = true
-        error = null
-
-        scope.launch {
-            try {
-                pageUrls = provider.pages(chapter.id)
-                if (pageUrls.isEmpty()) error = "No readable pages found."
-            } catch (e: Exception) {
-                error = e.message ?: "Could not load chapter pages."
-            } finally {
-                loading = false
-            }
-        }
-    }
-
-    fun moveChapter(direction: Int) {
-        val current = chapters.indexOfFirst { it.id == readingChapter?.id }
-        val next = current + direction
-        if (next in chapters.indices) openChapter(chapters[next])
-    }
-
     Column(modifier.fillMaxSize()) {
-        Header(
-            "Browse",
-            "Discover manga · Powered by MangaDex"
-        )
-
-        if (selected == null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    label = { Text("Search manga") }
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { search() },
-                    enabled = !loading
-                ) {
-                    Text("Search")
-                }
-            }
-
-            TextButton(
-                onClick = {
-                    query = ""
-                    search()
-                },
-                enabled = !loading,
-                modifier = Modifier.padding(start = 12.dp)
-            ) {
-                Text("Popular manga")
-            }
-
-            if (loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            error?.let {
-                Text(it, color = Muted, modifier = Modifier.padding(16.dp))
-            }
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(12.dp)
-            ) {
-                items(results, key = { it.id }) { manga ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { openTitle(manga) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (!manga.coverUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = manga.coverUrl,
-                                contentDescription = manga.title,
-                                modifier = Modifier.size(76.dp, 106.dp),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Box(
-                                Modifier
-                                    .size(76.dp, 106.dp)
-                                    .background(Panel),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.MenuBook, null, tint = Muted)
-                            }
-                        }
-
-                        Spacer(Modifier.width(12.dp))
-
-                        Column(Modifier.weight(1f)) {
-                            Text(manga.title, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                manga.description.ifBlank {
-                                    "No description available."
-                                },
-                                color = Muted,
-                                maxLines = 3,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = Panel)
-                }
-            }
-        } else if (readingChapter != null) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = {
-                    readingChapter = null
-                    pageUrls = emptyList()
-                    error = null
-                }) {
-                    Icon(Icons.Default.ArrowBack, "Back to chapters")
-                }
-
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        selected!!.title,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                    Text(
-                        readingChapter!!.name,
-                        color = Muted,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-
-                IconButton(
-                    onClick = { moveChapter(-1) },
-                    enabled = chapters.indexOfFirst { it.id == readingChapter!!.id } > 0
-                ) {
-                    Icon(Icons.Default.ChevronLeft, "Previous chapter")
-                }
-
-                IconButton(
-                    onClick = { moveChapter(1) },
-                    enabled = chapters.indexOfFirst { it.id == readingChapter!!.id } < chapters.lastIndex
-                ) {
-                    Icon(Icons.Default.ChevronRight, "Next chapter")
-                }
-            }
-
-            if (loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            error?.let {
-                Text(it, color = Muted, modifier = Modifier.padding(16.dp))
-            }
-
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                val imageUrl = pageUrls.getOrNull(pageIndex)
-                if (imageUrl != null) {
-                    AsyncImage(
-                        model = imageUrl,
-                        contentDescription = "Manga page ${pageIndex + 1}",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
-                    )
-                } else if (!loading && error == null) {
-                    Text("No readable pages in this chapter.", color = Muted)
-                }
-            }
-
-            Row(
-                Modifier.fillMaxWidth().background(Panel).padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                TextButton(
-                    onClick = { if (pageIndex > 0) pageIndex-- },
-                    enabled = pageIndex > 0
-                ) {
-                    Text("Previous page")
-                }
-
-                Text(
-                    "${if (pageUrls.isEmpty()) 0 else pageIndex + 1} / ${pageUrls.size}",
-                    color = Muted
-                )
-
-                TextButton(
-                    onClick = {
-                        if (pageIndex < pageUrls.lastIndex) pageIndex++
-                    },
-                    enabled = pageIndex < pageUrls.lastIndex
-                ) {
-                    Text("Next page")
-                }
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = {
-                    selected = null
-                    chapters = emptyList()
-                    error = null
-                }) {
-                    Icon(Icons.Default.ArrowBack, "Back to results")
-                }
-                Text(
-                    selected!!.title,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Text(
-                selected!!.description.ifBlank {
-                    "No description available."
-                },
-                color = Muted,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-
-            Text(
-                "English chapters",
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(16.dp)
-            )
-
-            if (loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            error?.let {
-                Text(it, color = Muted, modifier = Modifier.padding(16.dp))
-            }
-
-            LazyColumn(Modifier.weight(1f)) {
-                items(chapters, key = { it.id }) { chapter ->
-                    ListItem(
-                        headlineContent = { Text(chapter.name) },
-                        supportingContent = {
-                            Text("MangaDex · English")
-                        },
-                        modifier = Modifier.clickable {
-                            openChapter(chapter)
-                        }
-                    )
-                    HorizontalDivider(color = Panel)
-                }
-            }
+        Header("Browse", "Connect authorized catalog providers")
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Default.Explore, null, tint = Accent, modifier = Modifier.size(48.dp)); Spacer(Modifier.height(12.dp))
+            Text("No source providers connected"); Text("Local archive reading is ready. Online catalog adapters are a separate integration.", color = Muted)
         }
-
-        Text(
-            "Catalog and chapter information provided by MangaDex.",
-            color = Muted,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(12.dp)
-        )
     }
 }
 
 @Composable
 private fun HistoryScreen(items: List<LibraryItem>, modifier: Modifier, onSelect: (LibraryItem) -> Unit) {
     Column(modifier.fillMaxSize()) {
-        Header("Continue reading", "Pick up where you left off")
-        val readItems = items.filter { it.lastReadChapter.isNotBlank() }
-        if (readItems.isEmpty()) Text("Nothing in your reading history yet.", color = Muted, modifier = Modifier.padding(22.dp))
-        else LazyColumn(contentPadding = PaddingValues(16.dp)) { items(readItems) { LibraryRow(it) { onSelect(it) } } }
+        Header("Continue reading", "Recently opened chapters · newest first")
+        if (items.isEmpty()) {
+            Text("Nothing in your reading history yet.", color = Muted, modifier = Modifier.padding(22.dp))
+        } else {
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(items, key = { it.id }) { item ->
+                    Row(
+                        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp))
+                            .clickable { onSelect(item) }.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(54.dp, 70.dp).background(Color(0xFF343044), RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.MenuBook, null, tint = Accent, modifier = Modifier.size(26.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(item.title, fontWeight = FontWeight.SemiBold)
+                            Text(item.lastReadChapter, color = Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(formatLastRead(item.lastReadAt), color = Accent, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatLastRead(timestamp: Long): String {
+    if (timestamp <= 0L) return "Reading history"
+    return java.text.SimpleDateFormat("MMM d · h:mm a", java.util.Locale.getDefault())
+        .format(java.util.Date(timestamp))
+}
+
+@Composable
+private fun DownloadsScreen(
+    downloads: List<DownloadEntity>,
+    modifier: Modifier,
+    onPause: (String) -> Unit,
+    onRetry: (DownloadEntity) -> Unit,
+    onDelete: (DownloadEntity) -> Unit
+) {
+    Column(modifier.fillMaxSize()) {
+        Header("Downloads", "Background chapters · ${downloads.size} tasks")
+        if (downloads.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Default.Download, null, tint = Accent, modifier = Modifier.size(48.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text("No downloads yet", fontWeight = FontWeight.SemiBold)
+                    Text("Queued chapters will appear here.", color = Muted)
+                }
+            }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(downloads, key = { it.id }) { task ->
+                    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(14.dp)) {
+                        Text(task.mangaTitle, fontWeight = FontWeight.SemiBold)
+                        Text(task.chapterName, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(8.dp))
+                        val progress = DownloadCheckpoint.progress(task.completedPages, task.totalPages)
+                        LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            when (task.status) {
+                                DownloadStatus.QUEUED -> if (task.errorMessage.isBlank()) "Waiting for network or download slot" else "Retrying · ${task.errorMessage}"
+                                DownloadStatus.RUNNING -> "Downloading ${task.completedPages} / ${task.totalPages} pages"
+                                DownloadStatus.COMPLETED -> "Available offline · ${task.totalPages} pages"
+                                DownloadStatus.PAUSED -> "Paused · ${task.completedPages} pages saved; resume to continue"
+                                DownloadStatus.CANCELLED -> "Cancelled · resume to continue"
+                                else -> "Failed · ${task.errorMessage}"
+                            },
+                            color = if (task.status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else Muted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            if (task.status == DownloadStatus.RUNNING || task.status == DownloadStatus.QUEUED) {
+                                TextButton(onClick = { onPause(task.id) }) { Text("Pause") }
+                            }
+                            if (task.status == DownloadStatus.PAUSED || task.status == DownloadStatus.FAILED || task.status == DownloadStatus.CANCELLED) {
+                                TextButton(onClick = { onRetry(task) }) { Text(if (task.status == DownloadStatus.FAILED) "Retry" else "Resume") }
+                            }
+                            TextButton(onClick = { onDelete(task) }) { Text("Delete") }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun SettingsScreen(modifier: Modifier, preferences: ReaderPreferences) {
+private fun SettingsScreen(modifier: Modifier, preferences: ReaderPreferences, onExportBackup: () -> Unit, onRestoreBackup: () -> Unit) {
     val settings by preferences.settings.collectAsState(initial = ReaderSettings())
     val scope = rememberCoroutineScope()
-    Column(modifier.fillMaxSize()) {
-        Header("Settings", "Reader preferences")
+    val context = LocalContext.current
+    var pageSpacing by remember(settings.pageSpacingDp) { mutableStateOf(settings.pageSpacingDp.toFloat()) }
+    var storageUsage by remember { mutableStateOf<StorageUsageSummary?>(null) }
+    var refreshingStorage by remember { mutableStateOf(false) }
+    var storageError by remember { mutableStateOf<String?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    fun refreshStorage() {
+        scope.launch {
+            refreshingStorage = true
+            storageError = null
+            try {
+                storageUsage = withContext(Dispatchers.IO) { StorageUsage.measure(context.filesDir) }
+            } catch (failure: Exception) {
+                storageError = failure.message ?: "Could not read storage usage."
+            } finally {
+                refreshingStorage = false
+            }
+        }
+    }
+
+    LaunchedEffect(context.filesDir) { refreshStorage() }
+
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Header("Settings", "Reader, backup & storage")
         SettingSwitch("Vertical webtoon scrolling", "Stack pages from top to bottom", settings.verticalReading) { scope.launch { preferences.setVertical(it) } }
         SettingSwitch("Fit pages to width", "Use the available screen width", settings.fitWidth) { scope.launch { preferences.setFitWidth(it) } }
         SettingSwitch("Keep screen awake", "Prevent display sleep while reading", settings.keepScreenAwake) { scope.launch { preferences.setKeepAwake(it) } }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Page spacing", fontWeight = FontWeight.SemiBold)
+                    Text("Gap between pages in the reader", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
+                Text("${pageSpacing.roundToInt()} dp", color = Accent, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value = pageSpacing,
+                onValueChange = { pageSpacing = it },
+                valueRange = 0f..24f,
+                steps = 23,
+                onValueChangeFinished = {
+                    scope.launch { preferences.setPageSpacing(pageSpacing.roundToInt()) }
+                }
+            )
+        }
         HorizontalDivider(color = Panel)
-        Text("Shirowa · 0.3.0", color = Muted, modifier = Modifier.padding(20.dp))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Library backup", fontWeight = FontWeight.SemiBold)
+            Text("Export titles, chapters, page images, reading history and reader settings. Download queue URLs are not included.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onExportBackup, modifier = Modifier.fillMaxWidth()) { Text("Export backup ZIP") }
+            OutlinedButton(onClick = onRestoreBackup, modifier = Modifier.fillMaxWidth()) { Text("Restore backup ZIP") }
+            Text("Restore adds copies of backed-up titles and keeps your current library. Restored IDs are regenerated.", color = Muted, style = MaterialTheme.typography.labelSmall)
+        }
+        HorizontalDivider(color = Panel)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Reset reader settings", fontWeight = FontWeight.SemiBold)
+                Text("Return reader toggles and page spacing to defaults", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            OutlinedButton(onClick = { confirmReset = true }) { Text("Reset") }
+        }
+        if (confirmReset) {
+            AlertDialog(
+                onDismissRequest = { confirmReset = false },
+                title = { Text("Reset reader settings?") },
+                text = { Text("Vertical reading, fit-to-width, keep-screen-awake and page spacing will return to their default values. Your library and reading progress will not be changed.") },
+                confirmButton = { TextButton(onClick = { confirmReset = false; scope.launch { preferences.resetDefaults() } }) { Text("Reset settings") } },
+                dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } }
+            )
+        }
+        HorizontalDivider(color = Panel)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 18.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Storage usage", fontWeight = FontWeight.SemiBold)
+                Text("Files stored inside Shirowa", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = { refreshStorage() }, enabled = !refreshingStorage) {
+                if (refreshingStorage) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                }
+                Text(" Refresh")
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+            colors = CardDefaults.cardColors(containerColor = Panel)
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (storageUsage == null && refreshingStorage) {
+                    Text("Calculating storage usage…", color = Muted)
+                } else if (storageUsage != null) {
+                    StorageUsageRow("Library", formatStorageBytes(storageUsage!!.libraryBytes), "${storageUsage!!.libraryFiles} files")
+                    StorageUsageRow("Downloads", formatStorageBytes(storageUsage!!.downloadBytes), "${storageUsage!!.downloadFiles} files")
+                    StorageUsageRow("Temporary download data", formatStorageBytes(storageUsage!!.temporaryDownloadBytes), "Incomplete .part files")
+                    HorizontalDivider(color = Color(0xFF343642))
+                    StorageUsageRow("Total", formatStorageBytes(storageUsage!!.totalBytes), "App-private content")
+                } else {
+                    Text(storageError ?: "Storage usage is not available.", color = Muted)
+                }
+                storageError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+        Text("Shirowa · 1.5.0", color = Muted, modifier = Modifier.padding(20.dp))
     }
+}
+
+@Composable
+private fun StorageUsageRow(label: String, value: String, detail: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontWeight = FontWeight.Medium)
+            Text(detail, color = Muted, style = MaterialTheme.typography.labelSmall)
+        }
+        Text(value, color = Color.White, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun formatStorageBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024.0 && unit < units.lastIndex) {
+        value /= 1024.0
+        unit++
+    }
+    return "%.1f %s".format(java.util.Locale.ROOT, value, units[unit])
 }
 
 @Composable
@@ -695,63 +780,448 @@ private fun SettingSwitch(title: String, description: String, checked: Boolean, 
 }
 
 @Composable
-private fun ReaderScreen(item: LibraryItem, repository: LibraryRepository, preferences: ReaderPreferences, onBack: () -> Unit) {
-    val chapters by repository.chapters(item.id).collectAsState(initial = emptyList())
+private fun ReaderPage(
+    path: String,
+    imageLoader: ImageLoader,
+    modifier: Modifier,
+    contentScale: ContentScale
+) {
+    var failed by remember(path) { mutableStateOf(false) }
+    var retryCount by remember(path) { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val request = remember(path, retryCount, context) {
+        ImageRequest.Builder(context)
+            .data(File(path))
+            .memoryCachePolicy(
+                if (ReaderImagePolicy.MEMORY_CACHE_ENABLED) CachePolicy.ENABLED else CachePolicy.DISABLED
+            )
+            .diskCachePolicy(
+                if (ReaderImagePolicy.DISK_CACHE_ENABLED) CachePolicy.ENABLED else CachePolicy.DISABLED
+            )
+            .memoryCacheKey(ReaderImagePolicy.requestKey(path, retryCount))
+            .crossfade(false)
+            .build()
+    }
+    if (failed) {
+        Column(
+            modifier = modifier
+                .heightIn(min = 132.dp)
+                .background(Panel)
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(Icons.Default.BrokenImage, contentDescription = null, tint = Muted)
+            Spacer(Modifier.height(6.dp))
+            Text("This page could not be decoded", color = Muted, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { retryCount += 1; failed = false }) { Text("Retry page") }
+        }
+    } else {
+        AsyncImage(
+            model = request,
+            imageLoader = imageLoader,
+            contentDescription = "Manhwa page",
+            modifier = modifier,
+            contentScale = contentScale,
+            onError = { failed = true }
+        )
+    }
+}
+
+private data class TallPageLoadState(
+    val bounds: TallImageBounds? = null,
+    val error: String? = null,
+    val loading: Boolean = true
+)
+
+@Composable
+private fun TallImagePage(
+    path: String,
+    imageLoader: ImageLoader,
+    modifier: Modifier,
+    fitWidth: Boolean
+) {
+    var retryCount by remember(path) { mutableIntStateOf(0) }
+    var useStandardDecoder by remember(path) { mutableStateOf(false) }
+    val loadState by produceState(
+        initialValue = TallPageLoadState(),
+        key1 = path,
+        key2 = retryCount
+    ) {
+        value = TallPageLoadState(loading = true)
+        val result = withContext(Dispatchers.IO) {
+            try {
+                TallPageLoadState(bounds = TallImageRegionDecoder.readBounds(path), loading = false)
+            } catch (failure: Exception) {
+                TallPageLoadState(error = failure.message ?: "Could not read image dimensions.", loading = false)
+            }
+        }
+        value = result
+    }
+
+    val bounds = loadState.bounds
+    val supportedRegionFormat = bounds != null &&
+        bounds.mimeType in setOf("image/jpeg", "image/png", "image/webp") && !bounds.isAnimated
+    val useCoilForPage = bounds != null && (
+        useStandardDecoder ||
+            bounds.height <= TallImageTilePlan.DEFAULT_TILE_HEIGHT_PX * 2 ||
+            bounds.isAnimated
+        )
+    if (useCoilForPage) {
+        ReaderPage(
+            path = path,
+            imageLoader = imageLoader,
+            modifier = modifier,
+            contentScale = if (fitWidth) ContentScale.FillWidth else ContentScale.Inside
+        )
+    } else if (loadState.loading) {
+        Box(modifier.fillMaxWidth().heightIn(min = 180.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(color = Accent)
+        }
+    } else if (bounds == null) {
+        Column(
+            modifier = modifier.fillMaxWidth().heightIn(min = 150.dp).background(Panel).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(loadState.error ?: "This page could not be inspected.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { retryCount += 1 }) { Text("Retry page") }
+        }
+    } else if (!supportedRegionFormat) {
+        Column(
+            modifier = modifier.fillMaxWidth().heightIn(min = 160.dp).background(Panel).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text("This tall image format cannot be region-decoded safely.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { useStandardDecoder = true }) { Text("Try standard decoder · higher memory use") }
+        }
+    } else {
+        val regions = remember(bounds) { bounds!!.regions }
+        BoxWithConstraints(modifier.fillMaxWidth()) {
+            val density = LocalDensity.current
+            val maxWidthPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+            val displayWidthPx = if (fitWidth) maxWidthPx else minOf(maxWidthPx, bounds.width).coerceAtLeast(1)
+            val displayWidthDp = with(density) { displayWidthPx.toDp() }
+            val sampleSize = remember(bounds.width, displayWidthPx) {
+                TallImageTilePlan.sampleSize(bounds.width, displayWidthPx)
+            }
+            Column(Modifier.fillMaxWidth()) {
+                regions.forEachIndexed { index, region ->
+                    val tileHeight = TallImageTilePlan.displayHeightDp(
+                        region.height,
+                        bounds.width,
+                        displayWidthDp.value
+                    ).dp
+                    SubsampledPageTile(
+                        path = path,
+                        region = region,
+                        sampleSize = sampleSize,
+                        displayWidth = displayWidthDp,
+                        tileHeight = tileHeight,
+                        tileIndex = index,
+                        retryToken = retryCount,
+                        onRetry = { retryCount += 1 },
+                        onUseStandardDecoder = { useStandardDecoder = true }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubsampledPageTile(
+    path: String,
+    region: TallImageTileRegion,
+    sampleSize: Int,
+    displayWidth: androidx.compose.ui.unit.Dp,
+    tileHeight: androidx.compose.ui.unit.Dp,
+    tileIndex: Int,
+    retryToken: Int,
+    onRetry: () -> Unit,
+    onUseStandardDecoder: () -> Unit
+) {
+    val view = LocalView.current
+    var isVisible by remember(path, region.top) { mutableStateOf(false) }
+    var bitmap by remember(path, region.top) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(path, region.top) { mutableStateOf(false) }
+
+    LaunchedEffect(path, region.top, sampleSize, isVisible, retryToken) {
+        if (!isVisible) {
+            bitmap = null
+            failed = false
+        } else {
+            failed = false
+            var decodedForCleanup: Bitmap? = null
+            try {
+                val decoded = withContext(NonCancellable + Dispatchers.IO) {
+                    TallImageRegionDecoder.decodeRegion(path, region, sampleSize)
+                        .also { decodedForCleanup = it }
+                }
+                if (currentCoroutineContext().isActive) {
+                    bitmap = decoded
+                    decodedForCleanup = null
+                } else {
+                    decodedForCleanup?.takeUnless { it.isRecycled }?.recycle()
+                    decodedForCleanup = null
+                }
+            } catch (cancelled: CancellationException) {
+                decodedForCleanup?.takeUnless { it.isRecycled }?.recycle()
+                throw cancelled
+            } catch (_: Exception) {
+                decodedForCleanup?.takeUnless { it.isRecycled }?.recycle()
+                decodedForCleanup = null
+                failed = true
+            }
+        }
+    }
+
+    DisposableEffect(bitmap) {
+        onDispose {
+            bitmap?.takeUnless { it.isRecycled }?.recycle()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(tileHeight)
+            .onGloballyPositioned { coordinates ->
+                val bounds = coordinates.boundsInRoot()
+                isVisible = bounds.bottom > 0f && bounds.top < view.height.toFloat()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val currentBitmap = bitmap
+        when {
+            currentBitmap != null && !currentBitmap.isRecycled -> Image(
+                bitmap = currentBitmap.asImageBitmap(),
+                contentDescription = "Manhwa page tile ${tileIndex + 1}",
+                modifier = Modifier.width(displayWidth).height(tileHeight),
+                contentScale = ContentScale.FillBounds
+            )
+            failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Could not decode page section ${tileIndex + 1}.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onRetry) { Text("Retry") }
+                    TextButton(onClick = onUseStandardDecoder) { Text("Try standard decoder") }
+                }
+            }
+            isVisible -> CircularProgressIndicator(color = Accent, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ReaderScreen(
+    item: LibraryItem,
+    initialChapterId: String?,
+    repository: LibraryRepository,
+    preferences: ReaderPreferences,
+    onBack: () -> Unit,
+    onChapterChanged: (chapterId: String, chapterName: String) -> Unit
+) {
+    val chapterRows by repository.chapters(item.id).collectAsState(initial = emptyList())
+    val chapters = remember(chapterRows) {
+        chapterRows.sortedWith { a, b -> ArchiveEntrySafety.compareNatural(a.name, b.name) }
+    }
     val settings by preferences.settings.collectAsState(initial = ReaderSettings())
-    var chapterIndex by remember(item.id) { mutableIntStateOf(0) }
+    var selectedChapterId by remember(item.id) {
+        mutableStateOf(initialChapterId ?: item.lastReadChapterId.takeIf { it.isNotBlank() })
+    }
+    val selectedIndex = selectedChapterId?.let { id -> chapters.indexOfFirst { it.id == id } } ?: -1
+    val lastReadIndex = if (selectedIndex < 0) chapters.indexOfFirst { it.name == item.lastReadChapter } else selectedIndex
+    val chapterIndex = if (lastReadIndex >= 0) lastReadIndex else 0
     val chapter = chapters.getOrNull(chapterIndex)
     val pages = chapter?.pages().orEmpty()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = chapter?.currentPage ?: 0)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var showChapterPicker by remember(item.id) { mutableStateOf(false) }
+    var scrubPageIndex by remember(chapter?.id) { mutableIntStateOf(-1) }
+    val imageLoader = remember(context) {
+        ImageLoader.Builder(context).components {
+            if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory())
+            else add(GifDecoder.Factory())
+        }.build()
+    }
 
+    DisposableEffect(imageLoader) {
+        onDispose { imageLoader.shutdown() }
+    }
     DisposableEffect(settings.keepScreenAwake) {
         val window = context.findActivity()?.window
         if (settings.keepScreenAwake) window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    LaunchedEffect(chapter?.id) {
-        if (chapter != null) {
-            repository.progress(item.id, chapter.name)
-            listState.scrollToItem(chapter.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+    fun switchChapter(target: ChapterEntity) {
+        scope.launch {
+            chapter?.let {
+                repository.recordReadingProgress(item.id, it.id, it.name, listState.firstVisibleItemIndex)
+            }
+            selectedChapterId = target.id
         }
     }
+
     LaunchedEffect(chapter?.id, listState) {
-        snapshotFlow { listState.firstVisibleItemIndex }.collectLatest { page ->
-            if (chapter != null) repository.page(chapter.id, page)
-        }
+        val activeChapter = chapter ?: return@LaunchedEffect
+        selectedChapterId = activeChapter.id
+        onChapterChanged(activeChapter.id, activeChapter.name)
+        listState.scrollToItem(activeChapter.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collectLatest { page ->
+                repository.recordReadingProgress(
+                    item.id,
+                    activeChapter.id,
+                    activeChapter.name,
+                    page.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                )
+            }
     }
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.Close, "Close reader") }
+            IconButton(onClick = {
+                scope.launch {
+                    chapter?.let {
+                        repository.recordReadingProgress(item.id, it.id, it.name, listState.firstVisibleItemIndex)
+                    }
+                    onBack()
+                }
+            }) { Icon(Icons.Default.Close, "Close reader") }
             Column(Modifier.weight(1f)) {
-                Text(item.title, fontWeight = FontWeight.SemiBold)
-                Text(chapter?.name ?: "No chapter", color = Muted, style = MaterialTheme.typography.labelSmall)
+                Text(item.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(chapter?.name ?: "No chapter", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
-            IconButton(onClick = { if (chapterIndex > 0) chapterIndex-- }) { Icon(Icons.Default.ChevronLeft, "Previous chapter") }
-            IconButton(onClick = { if (chapterIndex < chapters.lastIndex) chapterIndex++ }) { Icon(Icons.Default.ChevronRight, "Next chapter") }
+            IconButton(onClick = { showChapterPicker = true }, enabled = chapters.isNotEmpty()) {
+                Icon(Icons.Default.List, contentDescription = "Choose chapter")
+            }
         }
         if (chapter == null || pages.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("No readable pages in this chapter", color = Muted) }
         } else if (settings.verticalReading) {
-            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(settings.pageSpacingDp.dp)
+            ) {
                 itemsIndexed(pages, key = { index, path -> "$index:$path" }) { _, path ->
-                    AsyncImage(model = File(path), contentDescription = "Manhwa page", modifier = Modifier.fillMaxWidth(), contentScale = if (settings.fitWidth) ContentScale.FillWidth else ContentScale.Inside)
+                    TallImagePage(
+                        path = path,
+                        imageLoader = imageLoader,
+                        modifier = Modifier.fillMaxWidth(),
+                        fitWidth = settings.fitWidth
+                    )
                 }
             }
         } else {
-            LazyRow(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            LazyRow(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(settings.pageSpacingDp.dp)
+            ) {
                 itemsIndexed(pages, key = { index, path -> "$index:$path" }) { _, path ->
-                    AsyncImage(model = File(path), contentDescription = "Manhwa page", modifier = Modifier.fillParentMaxWidth().fillMaxHeight(), contentScale = ContentScale.Fit)
+                    ReaderPage(
+                        path = path,
+                        imageLoader = imageLoader,
+                        modifier = Modifier.fillParentMaxWidth().fillMaxHeight(),
+                        contentScale = ContentScale.Fit
+                    )
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().background(Panel).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${if (pages.isEmpty()) 0 else listState.firstVisibleItemIndex + 1} / ${pages.size} pages", color = Muted, modifier = Modifier.weight(1f))
-            TextButton(onClick = { if (chapterIndex > 0) chapterIndex-- }, enabled = chapterIndex > 0) { Text("Prev chapter") }
-            TextButton(onClick = { if (chapterIndex < chapters.lastIndex) chapterIndex++ }, enabled = chapterIndex < chapters.lastIndex) { Text("Next") }
+        val visiblePageIndex = listState.firstVisibleItemIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        val displayedPageIndex = if (scrubPageIndex >= 0) scrubPageIndex else visiblePageIndex
+        val progress = readerProgress(displayedPageIndex, pages.size)
+        Column(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Page ${progress.pageNumber} / ${progress.pageCount} · ${progress.percent}%",
+                    color = Muted,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("${if (chapters.isEmpty()) 0 else chapterIndex + 1} / ${chapters.size} chapters", color = Muted, style = MaterialTheme.typography.labelSmall)
+            }
+            Slider(
+                value = displayedPageIndex.toFloat(),
+                onValueChange = { scrubPageIndex = it.roundToInt().coerceIn(0, (pages.size - 1).coerceAtLeast(0)) },
+                onValueChangeFinished = {
+                    val targetPage = scrubPageIndex
+                    if (targetPage >= 0 && pages.isNotEmpty()) {
+                        scope.launch {
+                            listState.animateScrollToItem(targetPage.coerceIn(0, pages.lastIndex))
+                            scrubPageIndex = -1
+                        }
+                    } else {
+                        scrubPageIndex = -1
+                    }
+                },
+                valueRange = 0f..(pages.lastIndex.coerceAtLeast(1)).toFloat(),
+                enabled = pages.size > 1,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { if (chapterIndex > 0) switchChapter(chapters[chapterIndex - 1]) }, enabled = chapterIndex > 0) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = null)
+                    Text("Previous")
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { if (pages.isNotEmpty()) scope.launch { listState.animateScrollToItem(0) } }, enabled = pages.isNotEmpty()) { Text("First page") }
+                TextButton(onClick = { if (pages.isNotEmpty()) scope.launch { listState.animateScrollToItem(pages.lastIndex) } }, enabled = pages.isNotEmpty()) { Text("Last page") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { if (chapterIndex < chapters.lastIndex) switchChapter(chapters[chapterIndex + 1]) }, enabled = chapterIndex < chapters.lastIndex) {
+                    Text("Next")
+                    Icon(Icons.Default.ChevronRight, contentDescription = null)
+                }
+            }
         }
+    }
+    if (showChapterPicker) {
+        AlertDialog(
+            onDismissRequest = { showChapterPicker = false },
+            title = { Text("Choose chapter") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(chapters, key = { it.id }) { candidate ->
+                        val candidatePages = candidate.pages().size
+                        val candidateProgress = readerProgress(candidate.currentPage, candidatePages)
+                        val isCurrent = candidate.id == chapter?.id
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    showChapterPicker = false
+                                    if (!isCurrent) switchChapter(candidate)
+                                }
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(candidate.name, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, modifier = Modifier.weight(1f))
+                                if (isCurrent) Text("CURRENT", color = Accent, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "Page ${candidateProgress.pageNumber} / ${candidateProgress.pageCount} · ${candidateProgress.percent}%",
+                                color = Muted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            if (candidatePages > 0) {
+                                LinearProgressIndicator(
+                                    progress = candidateProgress.fraction,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                                    trackColor = Color(0xFF343642)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = Color(0xFF343642))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showChapterPicker = false }) { Text("Close") } }
+        )
     }
 }

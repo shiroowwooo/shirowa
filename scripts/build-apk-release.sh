@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-TAG="${1:-v0.3.0}"
+TAG="${1:-v1.5.0}"
 
 for cmd in git gh; do
   command -v "$cmd" >/dev/null 2>&1 || {

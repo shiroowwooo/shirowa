@@ -1,12 +1,20 @@
-# Shirowa v0.3.0
+# Shirowa v1.5.0
 
-## Added
-- Download a chapter for offline reading by pasting one HTTPS image URL per line.
-- Downloaded pages are stored in app-private storage and registered as a normal chapter in the local Room database.
-- Sequential downloads show page progress and can be cancelled; partial chapter files are removed on failure or cancellation.
-- Download limits: 500 pages per chapter and 100 MB per page.
+## Backup/export and settings polish
+- Added portable ZIP backup export and restore through Android's document picker.
+- Backup includes library metadata, chapter page images, favorites, reading history, saved chapter/page progress, and reader settings.
+- Restore validates the manifest and expected ZIP entries, bounds page sizes/counts, validates decoded images, writes into app-private storage, regenerates title/chapter IDs, and merges copies without replacing existing library entries.
+- Completed downloaded chapters are included through their chapter records and page files. Active download task URLs, incomplete `.part` files, and queue state are not backed up.
+- Added a reader-settings reset action with confirmation; it does not clear the library or progress.
+- Added JVM-only backup policy tests and a stubbed SAF/service round-trip smoke test.
 
-## Notes
-- This release does not include online source adapters. URLs must be supplied by the user from a provider they are authorized to use.
-- A release APK has not been built or device-tested by the project environment. The GitHub release script attaches the source archive; it attaches an APK only if a release APK already exists at `app/build/outputs/apk/release/app-release.apk`.
-- Total chapter download limit: 1 GB.
+
+## Project metadata
+- Bumped Android version code to 15 and version name to `1.5.0`.
+- Preserved package `app.shirowa`, Room schema version 5, and existing Compose/Room/DataStore/WorkManager architecture.
+- No APK, Git push, tag, or GitHub release was created.
+
+
+## Verification boundary
+- JVM policy tests, stubbed ZIP backup/restore round-trip and cleanup checks, migration tests, archive safety, shell syntax, manifest XML, and ZIP integrity are run in this environment.
+- Android Gradle compilation, real Bitmap image validation, Room transactions, SAF integration, Compose UI, device restore behavior, and physical-device tests remain unverified because Gradle, Android SDK, and ADB are unavailable.

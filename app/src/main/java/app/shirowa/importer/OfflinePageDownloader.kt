@@ -1,5 +1,7 @@
 package app.shirowa.importer
 
+import android.os.Build
+import app.shirowa.downloads.DownloadCheckpoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -15,46 +17,94 @@ class OfflinePageDownloader(private val filesDir: File) {
     suspend fun downloadChapter(
         chapterId: String,
         pageUrls: List<String>,
-        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> }
+        onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): List<File> = withContext(Dispatchers.IO) {
         require(chapterId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "Invalid chapter identifier." }
         require(pageUrls.isNotEmpty()) { "Add at least one page URL." }
         require(pageUrls.size <= MAX_PAGES) { "A chapter can contain at most $MAX_PAGES pages." }
-        val folder = File(filesDir, "downloads/$chapterId").apply { mkdirs() }
-        folder.listFiles()?.forEach { it.delete() }
-        val completed = mutableListOf<File>()
-        var totalBytes = 0L
-        try {
-            pageUrls.forEachIndexed { index, pageUrl ->
-                coroutineContext.ensureActive()
-                val page = downloadPage(folder, index, pageUrl)
-                totalBytes += page.length()
-                require(totalBytes <= MAX_CHAPTER_BYTES) { "Chapter exceeds the 1 GB download limit." }
-                completed += page
-                onProgress(completed.size, pageUrls.size)
+        val folder = File(filesDir, "downloads/$chapterId").apply {
+            require(mkdirs() || isDirectory) { "Could not create the download folder." }
+        }
+        // A stopped worker may leave a temporary response. It is never treated as a completed page.
+        folder.listFiles()?.filter { it.isFile && it.name.endsWith(".part") }?.forEach { it.delete() }
+
+        val targets = pageUrls.mapIndexed { index, pageUrl ->
+            coroutineContext.ensureActive()
+            val output = pageFile(folder, index, pageUrl)
+            val reusable = if (DownloadCheckpoint.isReusable(output, MAX_PAGE_BYTES)) {
+                try {
+                    ImagePageValidator.validate(output, index + 1)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
             }
-            completed
+            if (!reusable && output.exists()) {
+                require(output.delete()) { "Could not replace an incomplete page ${index + 1}." }
+            }
+            PageTarget(index, pageUrl, output, reusable)
+        }
+
+        // Count every already-verified page before reporting progress. A resumed task therefore
+        // does not briefly jump back to 0% or redownload pages that were committed before pause.
+        var totalBytes = 0L
+        val reusableCount = targets.count { it.reusable }
+        targets.filter { it.reusable }.forEach { target ->
+            totalBytes = DownloadCheckpoint.addBytes(totalBytes, target.output.length(), MAX_CHAPTER_BYTES)
+                ?: error("Chapter exceeds the 1 GB download limit.")
+        }
+        onProgress(reusableCount, pageUrls.size)
+
+        val completed = arrayOfNulls<File>(pageUrls.size)
+        targets.filter { it.reusable }.forEach { target -> completed[target.index] = target.output }
+        var completedCount = reusableCount
+        try {
+            targets.filterNot { it.reusable }.forEach { target ->
+                coroutineContext.ensureActive()
+                val page = downloadPage(folder, target.index, target.url, target.output)
+                totalBytes = DownloadCheckpoint.addBytes(totalBytes, page.length(), MAX_CHAPTER_BYTES)
+                    ?: run {
+                        page.delete()
+                        error("Chapter exceeds the 1 GB download limit.")
+                    }
+                completed[target.index] = page
+                completedCount++
+                onProgress(completedCount, pageUrls.size)
+            }
+            completed.mapIndexed { index, file ->
+                file ?: error("Page ${index + 1} was not downloaded.")
+            }
         } catch (failure: Throwable) {
-            folder.deleteRecursively()
+            // Keep verified pages so a retry or user-initiated resume continues at the first missing page.
+            folder.listFiles()?.filter { it.isFile && it.name.endsWith(".part") }?.forEach { it.delete() }
             throw failure
         }
     }
 
-    private suspend fun downloadPage(folder: File, pageIndex: Int, pageUrl: String): File {
+    private fun pageFile(folder: File, pageIndex: Int, pageUrl: String): File {
         val uri = URI(pageUrl)
         require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
             "Only valid HTTPS page URLs are accepted."
         }
-        val url = uri.toURL()
-        val extension = uri.path.substringAfterLast('.', "jpg").lowercase()
-            .takeIf { it in IMAGE_EXTENSIONS } ?: "jpg"
-        val output = File(folder, "%05d.%s".format(pageIndex, extension))
+        val requestedExtension = uri.path.substringAfterLast('.', "jpg").lowercase()
+        val extension = requestedExtension.takeIf {
+            it in IMAGE_EXTENSIONS && (it != "avif" || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        } ?: "jpg"
+        return File(folder, "%05d.%s".format(pageIndex, extension))
+    }
+
+    private suspend fun downloadPage(folder: File, pageIndex: Int, pageUrl: String, output: File): File {
+        val url = URI(pageUrl).toURL()
         val temporary = File(folder, output.name + ".part")
         val connection = openHttpsConnection(url)
         try {
-            connection.connect()
-            require(connection.responseCode in 200..299) {
-                "Page ${pageIndex + 1} download failed: HTTP ${connection.responseCode}"
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                val message = "Page ${pageIndex + 1} download failed: HTTP $responseCode"
+                if (responseCode == 408 || responseCode == 429 || responseCode >= 500) throw java.io.IOException(message)
+                throw IllegalStateException(message)
             }
             val contentType = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
             require(contentType == null || contentType.startsWith("image/") || contentType == "application/octet-stream") {
@@ -76,10 +126,12 @@ class OfflinePageDownloader(private val filesDir: File) {
                 }
             } }
             require(temporary.length() > 0L) { "Page ${pageIndex + 1} was empty." }
+            ImagePageValidator.validate(temporary, pageIndex + 1)
             require(temporary.renameTo(output)) { "Could not save page ${pageIndex + 1}." }
             return output
         } catch (failure: Throwable) {
             temporary.delete()
+            output.delete()
             throw failure
         } finally {
             connection.disconnect()
@@ -96,7 +148,7 @@ class OfflinePageDownloader(private val filesDir: File) {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Shirowa/0.3 Android")
+                setRequestProperty("User-Agent", "Shirowa/0.8 Android")
             }
             connection.connect()
             val code = connection.responseCode
@@ -116,6 +168,13 @@ class OfflinePageDownloader(private val filesDir: File) {
         }
         error("Too many redirects.")
     }
+
+    private data class PageTarget(
+        val index: Int,
+        val url: String,
+        val output: File,
+        val reusable: Boolean
+    )
 
     private companion object {
         const val MAX_PAGES = 500

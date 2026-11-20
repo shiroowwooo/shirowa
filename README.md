@@ -1,68 +1,139 @@
 # Shirowa
 
-Native Android manhwa reader · package `app.shirowa` · version `0.3.0`.
+Native Android manhwa reader · package `app.shirowa` · version `1.5.0`.
 
 ## Stack
 - Kotlin, Jetpack Compose, Material 3
-- Room for library, imported chapters, and per-chapter reading position
+- Room for library, chapters, reading progress, and persistent download queue
 - DataStore for reader preferences
-- Coil for rendering extracted page images
+- Coil for ordinary/animated page images, plus Android BitmapRegionDecoder for tall-page strips
 - Junrar 8.1.2 for CBR archive extraction
+- WorkManager for network-constrained background downloads and retries
 - Android Storage Access Framework for user-selected local archives
 
 ## Features
 - Import `.cbz` and `.cbr` archives into app-private storage.
-- Extract image pages with archive path validation and page/size limits.
-- Read chapters in continuous vertical or horizontal layouts.
-- Save the visible page index and last-read chapter in Room.
-- Persist vertical/horizontal mode, fit-to-width, and keep-screen-awake settings in DataStore.
-- Download a chapter for offline reading from user-supplied direct HTTPS image URLs.
-- Downloaded chapters are saved in app-private storage and registered in the same chapter database used by the reader.
-- Sequential downloads report progress, support cancellation, and remove partial files after failure/cancellation.
+- Add further CBZ/CBR archives as chapters under an existing library title.
+- Validate archive member paths, compressed archive size, extracted page size, total extraction size, page count, image dimensions, and sampled pixel decoding. ZIP and RAR scans are capped at 20,000 entries; imports are capped at 500 image pages. ZIP size metadata is checked against bytes extracted, and RAR extraction uses a capped output stream to prevent over-writing its page/aggregate budget. Page filenames are reduced to sanitized, bounded leaf names so nested or unusual archive paths never become output paths.
+- Read chapters in continuous vertical or horizontal layouts. Tall JPEG, PNG, and WebP pages in vertical mode are split into 1536-pixel source strips and region-decoded at a power-of-two sample size close to the display width, with a four-million-decoded-pixel ceiling per strip. Only strips intersecting the visible app window are decoded; their bitmaps are recycled when they leave view. Short pages, GIF pages, and animated WebP pages continue through Coil, preserving animated GIF playback. Local Coil page requests disable memory/disk caching; standard-decoder retry creates a fresh request.
+- Open a chosen chapter directly from title details and navigate chapters in natural numeric order.
+- Use the reader chapter picker to jump directly to any imported chapter; each entry shows its saved page and completion percentage.
+- Scrub to a page with the reader progress slider, jump to the first or last page, and move to adjacent chapters from the reader footer.
+- Resume from title details with a clear Continue action; chapter rows show the last-read marker and saved progress.
+- Restore the last-read chapter by its stable database ID and visible page when reopening a title or switching chapters.
+- Keep a timestamped reading history, sorted newest-first; each visible-page change updates the saved chapter/page and last-read time atomically.
+- Show each chapter's saved page position in the title detail list, and clear matching history when its chapter is deleted.
+- Persist vertical/horizontal mode, fit-to-width, keep-screen-awake, and page spacing (0–24 dp) settings in DataStore.
+- Export and restore a portable ZIP backup through Android's document picker. Backups include library metadata, chapter images, saved page positions, favorites, reading history, and reader settings; restore adds copies with regenerated IDs instead of replacing existing entries.
+- Reset reader settings to their defaults without touching library content or reading progress.
+- Show a read-only storage summary for imported library files, downloaded chapter files, and incomplete `.part` download files; symbolic links are excluded.
+- Queue user-supplied HTTPS page URLs for background downloads.
+- Continue queued downloads through WorkManager after the app process is recreated.
+- Show foreground notifications and per-page progress while a chapter downloads.
+- Pause and resume downloads. Completed, validated page files are retained; only an interrupted `.part` file is discarded.
+- Retry failed tasks from their first missing page, rather than downloading verified pages again. Resumed progress is initialized from already validated page files instead of briefly resetting to zero.
+- Delete individual chapters from a title or the Downloads tab, including their app-private page files.
+- Register completed downloads as normal chapters so they are available offline.
+
+## Local archive import
+1. Open **Library** and choose **Import** to create a title from a CBZ/CBR archive.
+2. Open the title and choose **Add chapter** to add another archive under that title.
+3. Choose **Read** beside a chapter, or use **Continue** on the title details page to resume the last-read chapter.
+4. Use the chapter's delete icon to remove its Room row and its stored page directory.
+
+Import limits: 1 GB compressed archive, 20,000 archive entries, 500 pages, 100 MB per page, 1 GB total extracted page data, and 50 million decoded pixels per page. AVIF import is enabled only on Android 12+ because platform image decoding is required. CBR support depends on Junrar; encrypted, solid, damaged, and unusual RAR variants have not been exhaustively tested. Import failures remove the incomplete chapter/title storage directory; errors caused by malformed or unsupported archives should be retried with a freshly exported archive or CBZ when possible.
 
 ## Offline chapter downloads
-1. Open a title's detail page.
-2. Tap **Download**.
-3. Enter a chapter name.
-4. Paste one direct image URL per line. URLs must use HTTPS and return image content.
-5. Tap **Download pages** and wait for completion. The chapter then appears in the title's chapter list and can be read without a network connection.
+1. Open a title's detail page and tap **Download**.
+2. Enter a chapter name.
+3. Paste direct HTTPS image URLs, one per line.
+4. Tap **Add to downloads**. The task appears in the Downloads tab and runs in the background when network constraints are met.
+5. Use **Pause** to stop the worker while retaining validated pages. Use **Resume** to continue from the first missing or invalid page.
+6. Open the completed chapter from the title's chapter list. Pages are stored in app-private storage.
 
-Limits: 500 pages per chapter, 100 MB per page. Downloads are stored in Shirowa's private app storage. They are removed if the app is uninstalled or its app data is cleared. This version does not yet have a persistent background download queue or pause/resume after process death.
+Download limits: 500 pages per chapter, 100 MB per page, 1 GB per chapter. Downloaded files are removed if app data is cleared or the app is uninstalled. WorkManager retries transient network failures; validated completed pages are reused on retry. A page interrupted while it is being written is stored as `.part` and removed before the next attempt. The app does not yet support byte-range resume within one partially transferred image.
 
-Only download material you are authorized to access. Source-provider adapters must respect provider terms, access controls, and rate limits. Shirowa does not bypass logins, paywalls, DRM, or other restrictions.
+Only download material you are authorized to access. Shirowa does not bypass logins, paywalls, DRM, or other restrictions. Any future source-provider adapter must respect provider terms, access controls, and rate limits.
 
 ## Open and run
 1. Install Android Studio, Android SDK 35, and JDK 17.
 2. Open this folder in Android Studio and allow Gradle sync.
 3. Run the `app` configuration on Android 8.0+.
 
-A Gradle wrapper is not included in this source archive. Android Studio can be used to sync/build with a configured Gradle distribution. Junrar is resolved from Maven Central.
+A Gradle wrapper is not included. The GitHub Actions workflow uses Gradle 8.11.1 and JDK 17.
 
-## Publish from Termux
-Install Termux packages:
+## Tall webtoon rendering
+- In vertical mode, tall JPEG/PNG/WebP pages (height greater than 3072 source pixels) are laid out as 1536-pixel strips. Each visible strip is decoded with `BitmapRegionDecoder`, sampled to the available display width, and recycled after it leaves the visible window.
+- Fit-to-width uses the available content width; disabling it keeps images at their natural density-scaled width when smaller than the screen.
+- GIF and short pages remain on Coil. Tall formats other than JPEG/PNG/WebP show a warning before offering the full-image standard decoder, because that path can use substantially more memory.
+- This is a source implementation. Actual Android decoder compatibility, visual seams, scrolling behavior, and memory use still require emulator/device verification.
+
+## Library backup and restore
+- From Settings, choose **Export backup ZIP** and select a destination with Android's document picker.
+- The ZIP contains a versioned manifest, library metadata, chapter page images, page positions, favorites, history timestamps, and reader preferences. Completed downloaded chapters are included because they are stored as chapter pages.
+- Active download queue tasks, their URL lists, and incomplete `.part` files are not included.
+- Restore opens a ZIP, validates its manifest and image pages, creates new local title/chapter IDs, and merges copies into the library. Re-restoring the same backup creates additional copies; existing titles are not replaced.
+- Backup/restore bounds: 200 titles, 5,000 chapters, 10,000 pages total, 500 pages per chapter, 100 MB per page, 1 GB total page data, and 2 MB manifest. Backups are not encrypted; save them somewhere private.
+- Reader settings can be reset from Settings without changing library data.
+
+## Source-only smoke tests
+If the Kotlin compiler and runner (`kotlinc` and `kotlin`) are installed, run:
+
+
+```sh
+bash scripts/test-source-smoke.sh
+bash scripts/test-library-backup.sh
+bash scripts/test-room-source.sh
+python3 scripts/tests/migration_3_4_smoke.py
+python3 scripts/tests/migration_4_5_smoke.py
+```
+
+This compiles and runs JVM-only checks for archive-entry path safety/natural ordering, bounded archive import policies and stream writes, actual JDK ZIP page extraction (ordering, filtering, filename sanitization, failure cleanup, entry/page caps), download checkpoint rules, sampled image decode sizing, guarded chapter-file deletion, private-storage usage accounting, reader image cache/retry policy, tall-image tile planning, animated-WebP header detection, bounded reader-progress calculations, and backup path/count/size policy. The backup service round-trip smoke test uses stub Android SAF, repository, and image validation; it verifies ZIP page entries, restore ID remapping, progress/settings restoration, and cleanup on missing pages, but it does not execute Android image decoding or Room transactions. The reader policy test does not exercise Coil itself. These tests do not verify Junrar CBR extraction, Android image validation/decoding, WorkManager, Coil rendering/cache behavior, Android `BitmapRegionDecoder`, Compose tile visibility/recycling, SAF on-device, or live network transfers. The Room migrations 3→4 and 4→5 are separately smoke-tested with Python SQLite.
+
+## Publish source and build an APK from Termux
+Install tools:
 
 ```sh
 pkg update
-pkg install git gh zip
+pkg install git gh zip unzip
+termux-setup-storage
 ```
 
-Copy/extract this project into Termux storage, `cd` into the `shirowa` folder, then run:
+Authenticate with GitHub CLI once:
 
 ```sh
-bash scripts/termux-publish.sh
+gh auth login
 ```
 
-The script authenticates with GitHub CLI, asks for `OWNER/REPO` and public/private visibility, commits and pushes the source, tags `v0.3.0`, creates a GitHub Release, and uploads a source ZIP. It uploads `app/build/outputs/apk/release/app-release.apk` only if you have already built that file. It does not create or claim an APK otherwise.
+Only run the release command after you have built and tested this source on your device and explicitly confirmed that it works. The script pushes the source, creates or updates a Git tag/release, then dispatches `.github/workflows/android-apk.yml`; do not run it before that confirmation.
 
-To make a release APK, open the project in Android Studio, configure a proper release signing key in your local build configuration, build the `release` variant, and then rerun the script. Never commit signing keys, passwords, or `local.properties`.
+```sh
+bash scripts/termux-release.sh v1.5.0
+```
 
-## Verification status
-- Source files and release script: generated in this workspace.
-- Shell script syntax and source ZIP integrity: checked before delivery.
-- Android/Gradle build and physical-device tests: not run; this environment has no Gradle executable or Android SDK.
+GitHub Actions checks out the exact tag, builds `:app:assembleDebug`, verifies the APK exists, and uploads `Shirowa-v1.5.0-debug.apk` to that release.
 
-## Remaining work
-- Add a persistent WorkManager download queue with retry, pause/resume, and notifications.
-- Connect authorized source-provider adapters to chapter discovery and downloading.
-- Add download storage management (delete/retry) and backup/restore.
-- Verify CBR extraction and downloads on Android devices.
+The APK produced by this workflow is debug-signed and intended for testing/installing. A production-signed release requires a user-managed signing key and secure CI secrets; do not commit keystores, passwords, or `local.properties`.
+
+## v1.4.0 offline storage lifecycle
+
+The download worker prunes abandoned temporary response files (`.part`) older than 24 hours before starting/resuming a download. Cleanup is restricted to the app-private `downloads/` directory, skips symlinks, and never removes completed page files. This is a conservative recovery pass, not a general storage cleanup or cache eviction policy.
+
+## Verification status for v1.5.0 source changes
+- Archive-entry path safety and natural ordering JVM smoke test: compiled and run.
+- Archive-import policy JVM smoke test: compiled and run; checks CBZ/CBR extension filtering, image extension/AVIF gating, safe output leaf names, UTF-8 filename bounds, entry/page caps, ZIP/RAR size metadata, aggregate budget, actual-vs-declared size checks, bounded copying, and capped RAR output streams.
+- Download checkpoint/reuse and byte-limit JVM smoke test: compiled and run.
+- Image decode sample-size policy JVM smoke test: compiled and run.
+- Chapter storage deletion guard JVM smoke test: compiled and run.
+- Storage usage scanner JVM smoke test: compiled and run; counts library/download bytes and excludes symbolic links.
+- Reader image request policy JVM smoke test: compiled and run; verifies local-page cache policy and retry-key uniqueness, but not Coil runtime behavior.
+- Tall-image tile plan JVM smoke test: compiled and run; verifies contiguous source regions, last-tile boundaries, pixel/tile safety limits, power-of-two sample sizing, and display aspect calculations. This does not execute Android BitmapRegionDecoder or Compose visibility/recycling behavior.
+- Reader progress JVM smoke test: compiled and run; verifies empty chapters, one-based labels, percentages, and clamping of invalid stored page indices. It does not execute Compose controls or Room persistence.
+- Backup policy JVM smoke test: passed; validates ZIP entry names, storage-root/symlink safety, manifest/count bounds, and bounded copying.
+- Backup service round-trip smoke test: passed with stub SAF, repository, and image validator; verifies ZIP manifest/pages, restore IDs, progress mapping, reader settings, and partial-restore cleanup. This is not a real Android image decoder/Room/SAF test.
+- ReaderPreferences source compiled and settings apply/reset were exercised against a DataStore stub.
+- Room DAO/entity/repository source compiled against Room test stubs; Room runtime/transactions were not exercised.
+- Room migration 3→4 and 4→5 SQLite smoke tests: passed; migration 4→5 preserves both ID-backed and legacy chapter-name history.
+- Shell scripts: syntax checked with `bash -n`.
+- Android manifest XML and project ZIP: checked before delivery.
+- Full Android Gradle build, actual CBZ/CBR archive extraction and image decoding, Room migration on device, actual Android BitmapRegionDecoder page decoding, animated GIF playback, Coil cache behavior, Compose tile visibility/recycling, reader error/retry UI, WorkManager pause/resume, notifications, live network downloads, and physical-device tests: not run in this environment because no Gradle executable, Android SDK, or ADB is installed.

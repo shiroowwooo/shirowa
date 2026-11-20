@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-TAG="v0.3.0"
+TAG="${1:-v1.5.0}"
 
 if ! command -v git >/dev/null 2>&1 || ! command -v gh >/dev/null 2>&1 || ! command -v zip >/dev/null 2>&1; then
   echo "Missing tools. In Termux run: pkg update && pkg install git gh zip"
@@ -34,11 +34,11 @@ if [[ ! -d .git ]]; then
   git init
 fi
 
-git add .
+git add -A
 if ! git diff --cached --quiet; then
   git -c user.name="$(gh api user --jq .login)" \
       -c user.email="$(gh api user --jq '.id | tostring')+$(gh api user --jq .login)@users.noreply.github.com" \
-      commit -m "Shirowa ${TAG}: offline chapter downloads"
+      commit -m "Shirowa ${TAG}: backup/export and settings polish"
 else
   echo "No new source changes to commit."
 fi
@@ -56,7 +56,14 @@ if ! git remote get-url origin >/dev/null 2>&1; then
     gh repo create "$REPO" "$VIS_FLAG" --source=. --remote=origin --push
   fi
 else
-  echo "Using existing origin: $(git remote get-url origin)"
+  REMOTE_URL="$(git remote get-url origin)"
+  EXPECTED_HTTPS="https://github.com/${REPO}.git"
+  EXPECTED_SSH="git@github.com:${REPO}.git"
+  if [[ "$REMOTE_URL" != "$EXPECTED_HTTPS" && "$REMOTE_URL" != "$EXPECTED_SSH" ]]; then
+    echo "Configured origin ($REMOTE_URL) does not match the selected repository ($REPO)."
+    exit 1
+  fi
+  echo "Using existing origin: $REMOTE_URL"
   git push -u origin main
 fi
 

@@ -1,0 +1,221 @@
+[1mdiff --git a/app/src/main/java/app/shirowa/MainActivity.kt b/app/src/main/java/app/shirowa/MainActivity.kt[m
+[1mindex 0f36241..d489f62 100644[m
+[1m--- a/app/src/main/java/app/shirowa/MainActivity.kt[m
+[1m+++ b/app/src/main/java/app/shirowa/MainActivity.kt[m
+[36m@@ -332,12 +332,212 @@[m [mprivate fun DownloadDialog([m
+ [m
+ @Composable[m
+ private fun BrowseScreen(modifier: Modifier) {[m
+[32m+[m[32m    val provider = remember { MangaDexProvider() }[m
+[32m+[m[32m    val scope = rememberCoroutineScope()[m
+[32m+[m
+[32m+[m[32m    var query by remember { mutableStateOf("") }[m
+[32m+[m[32m    var results by remember { mutableStateOf<List<SourceTitle>>(emptyList()) }[m
+[32m+[m[32m    var selected by remember { mutableStateOf<SourceTitle?>(null) }[m
+[32m+[m[32m    var chapters by remember { mutableStateOf<List<SourceChapter>>(emptyList()) }[m
+[32m+[m[32m    var loading by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var error by remember { mutableStateOf<String?>(null) }[m
+[32m+[m
+[32m+[m[32m    fun search() {[m
+[32m+[m[32m        loading = true[m
+[32m+[m[32m        error = null[m
+[32m+[m[32m        selected = null[m
+[32m+[m[32m        chapters = emptyList()[m
+[32m+[m
+[32m+[m[32m        scope.launch {[m
+[32m+[m[32m            try {[m
+[32m+[m[32m                results = provider.search(query)[m
+[32m+[m[32m                if (results.isEmpty()) error = "No manga found."[m
+[32m+[m[32m            } catch (e: Exception) {[m
+[32m+[m[32m                error = e.message ?: "Could not connect to MangaDex."[m
+[32m+[m[32m            } finally {[m
+[32m+[m[32m                loading = false[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    fun openTitle(title: SourceTitle) {[m
+[32m+[m[32m        selected = title[m
+[32m+[m[32m        chapters = emptyList()[m
+[32m+[m[32m        loading = true[m
+[32m+[m[32m        error = null[m
+[32m+[m
+[32m+[m[32m        scope.launch {[m
+[32m+[m[32m            try {[m
+[32m+[m[32m                chapters = provider.chapters(title.id)[m
+[32m+[m[32m                if (chapters.isEmpty()) error = "No English chapters found."[m
+[32m+[m[32m            } catch (e: Exception) {[m
+[32m+[m[32m                error = e.message ?: "Could not load chapters."[m
+[32m+[m[32m            } finally {[m
+[32m+[m[32m                loading = false[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+     Column(modifier.fillMaxSize()) {[m
+[31m-        Header("Browse", "Connect authorized catalog providers")[m
+[31m-        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {[m
+[31m-            Icon(Icons.Default.Explore, null, tint = Accent, modifier = Modifier.size(48.dp)); Spacer(Modifier.height(12.dp))[m
+[31m-            Text("No source providers connected"); Text("Local archive reading is ready. Online catalog adapters are a separate integration.", color = Muted)[m
+[32m+[m[32m        Header([m
+[32m+[m[32m            "Browse",[m
+[32m+[m[32m            "Discover manga · Powered by MangaDex"[m
+[32m+[m[32m        )[m
+[32m+[m
+[32m+[m[32m        if (selected == null) {[m
+[32m+[m[32m            Row([m
+[32m+[m[32m                Modifier.fillMaxWidth().padding(horizontal = 16.dp),[m
+[32m+[m[32m                verticalAlignment = Alignment.CenterVertically[m
+[32m+[m[32m            ) {[m
+[32m+[m[32m                TextField([m
+[32m+[m[32m                    value = query,[m
+[32m+[m[32m                    onValueChange = { query = it },[m
+[32m+[m[32m                    modifier = Modifier.weight(1f),[m
+[32m+[m[32m                    singleLine = true,[m
+[32m+[m[32m                    label = { Text("Search manga") }[m
+[32m+[m[32m                )[m
+[32m+[m[32m                Spacer(Modifier.width(8.dp))[m
+[32m+[m[32m                Button([m
+[32m+[m[32m                    onClick = { search() },[m
+[32m+[m[32m                    enabled = !loading[m
+[32m+[m[32m                ) {[m
+[32m+[m[32m                    Text("Search")[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            TextButton([m
+[32m+[m[32m                onClick = {[m
+[32m+[m[32m                    query = ""[m
+[32m+[m[32m                    search()[m
+[32m+[m[32m                },[m
+[32m+[m[32m                enabled = !loading,[m
+[32m+[m[32m                modifier = Modifier.padding(start = 12.dp)[m
+[32m+[m[32m            ) {[m
+[32m+[m[32m                Text("Popular manga")[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            if (loading) {[m
+[32m+[m[32m                LinearProgressIndicator(Modifier.fillMaxWidth())[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            error?.let {[m
+[32m+[m[32m                Text([m
+[32m+[m[32m                    it,[m
+[32m+[m[32m                    color = Muted,[m
+[32m+[m[32m                    modifier = Modifier.padding(16.dp)[m
+[32m+[m[32m                )[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            LazyColumn([m
+[32m+[m[32m                modifier = Modifier.weight(1f),[m
+[32m+[m[32m                contentPadding = PaddingValues(12.dp)[m
+[32m+[m[32m            ) {[m
+[32m+[m[32m                items(results, key = { it.id }) { manga ->[m
+[32m+[m[32m                    Row([m
+[32m+[m[32m                        Modifier[m
+[32m+[m[32m                            .fillMaxWidth()[m
+[32m+[m[32m                            .clickable { openTitle(manga) }[m
+[32m+[m[32m                            .padding(vertical = 8.dp),[m
+[32m+[m[32m                        verticalAlignment = Alignment.CenterVertically[m
+[32m+[m[32m                    ) {[m
+[32m+[m[32m                        if (!manga.coverUrl.isNullOrBlank()) {[m
+[32m+[m[32m                            AsyncImage([m
+[32m+[m[32m                                model = manga.coverUrl,[m
+[32m+[m[32m                                contentDescription = manga.title,[m
+[32m+[m[32m                                modifier = Modifier.size(76.dp, 106.dp),[m
+[32m+[m[32m                                contentScale = ContentScale.Crop[m
+[32m+[m[32m                            )[m
+[32m+[m[32m                        } else {[m
+[32m+[m[32m                            Box([m
+[32m+[m[32m                                Modifier[m
+[32m+[m[32m                                    .size(76.dp, 106.dp)[m
+[32m+[m[32m                                    .background(Panel),[m
+[32m+[m[32m                                contentAlignment = Alignment.Center[m
+[32m+[m[32m                            ) {[m
+[32m+[m[32m                                Icon(Icons.Default.MenuBook, null, tint = Muted)[m
+[32m+[m[32m                            }[m
+[32m+[m[32m                        }[m
+[32m+[m
+[32m+[m[32m                        Spacer(Modifier.width(12.dp))[m
+[32m+[m
+[32m+[m[32m                        Column(Modifier.weight(1f)) {[m
+[32m+[m[32m                            Text([m
+[32m+[m[32m                                manga.title,[m
+[32m+[m[32m                                fontWeight = FontWeight.SemiBold[m
+[32m+[m[32m                            )[m
+[32m+[m[32m                            Text([m
+[32m+[m[32m                                manga.description.ifBlank {[m
+[32m+[m[32m                                    "No description available."[m
+[32m+[m[32m                                },[m
+[32m+[m[32m                                color = Muted,[m
+[32m+[m[32m                                maxLines = 3,[m
+[32m+[m[32m                                style = MaterialTheme.typography.bodySmall[m
+[32m+[m[32m                            )[m
+[32m+[m[32m                        }[m
+[32m+[m[32m                    }[m
+[32m+[m[32m                    HorizontalDivider(color = Panel)[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m[32m        } else {[m
+[32m+[m[32m            Row([m
+[32m+[m[32m                Modifier.fillMaxWidth().padding(horizontal = 12.dp),[m
+[32m+[m[32m                verticalAlignment = Alignment.CenterVertically[m
+[32m+[m[32m            ) {[m
+[32m+[m[32m                IconButton(onClick = {[m
+[32m+[m[32m                    selected = null[m
+[32m+[m[32m                    chapters = emptyList()[m
+[32m+[m[32m                    error = null[m
+[32m+[m[32m                }) {[m
+[32m+[m[32m                    Icon(Icons.Default.ArrowBack, "Back to results")[m
+[32m+[m[32m                }[m
+[32m+[m[32m                Text([m
+[32m+[m[32m                    selected!!.title,[m
+[32m+[m[32m                    fontWeight = FontWeight.Bold,[m
+[32m+[m[32m                    modifier = Modifier.weight(1f)[m
+[32m+[m[32m                )[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            Text([m
+[32m+[m[32m                selected!!.description.ifBlank {[m
+[32m+[m[32m                    "No description available."[m
+[32m+[m[32m                },[m
+[32m+[m[32m                color = Muted,[m
+[32m+[m[32m                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            Text([m
+[32m+[m[32m                "English chapters",[m
+[32m+[m[32m                fontWeight = FontWeight.Bold,[m
+[32m+[m[32m                modifier = Modifier.padding(16.dp)[m
+[32m+[m[32m            )[m
+[32m+[m
+[32m+[m[32m            if (loading) {[m
+[32m+[m[32m                LinearProgressIndicator(Modifier.fillMaxWidth())[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            error?.let {[m
+[32m+[m[32m                Text(it, color = Muted, modifier = Modifier.padding(16.dp))[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            LazyColumn(Modifier.weight(1f)) {[m
+[32m+[m[32m                items(chapters, key = { it.id }) { chapter ->[m
+[32m+[m[32m                    ListItem([m
+[32m+[m[32m                        headlineContent = { Text(chapter.name) },[m
+[32m+[m[32m                        supportingContent = {[m
+[32m+[m[32m                            Text("MangaDex · English")[m
+[32m+[m[32m                        }[m
+[32m+[m[32m                    )[m
+[32m+[m[32m                    HorizontalDivider(color = Panel)[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+         }[m
+[32m+[m
+[32m+[m[32m        Text([m
+[32m+[m[32m            "Catalog and chapter information provided by MangaDex.",[m
+[32m+[m[32m            color = Muted,[m
+[32m+[m[32m            style = MaterialTheme.typography.labelSmall,[m
+[32m+[m[32m            modifier = Modifier.padding(12.dp)[m
+[32m+[m[32m        )[m
+     }[m
+ }[m
+ [m
