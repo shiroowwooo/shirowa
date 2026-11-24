@@ -7,176 +7,88 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+/** MangaDex public API adapter. Uses official API endpoints; no HTML scraping or auth bypass. */
 class MangaDexProvider : SourceProvider {
-
     override val id = "mangadex"
     override val displayName = "MangaDex"
+    private val api = "https://api.mangadex.org"
+    private val coverBase = "https://uploads.mangadex.org/covers"
 
-    private val baseUrl = "https://api.mangadex.org"
-
-    private suspend fun request(path: String): JSONObject =
-        withContext(Dispatchers.IO) {
-            val connection = URL("$baseUrl$path")
-                .openConnection() as HttpURLConnection
-
-            try {
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 15000
-                connection.readTimeout = 20000
-                connection.setRequestProperty(
-                    "User-Agent",
-                    "Shirowa/0.3.0 (Android)"
-                )
-                connection.setRequestProperty(
-                    "Accept",
-                    "application/json"
-                )
-
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    throw Exception("MangaDex returned HTTP $code")
-                }
-
-                val body = connection.inputStream
-                    .bufferedReader()
-                    .use { it.readText() }
-
-                JSONObject(body)
-            } finally {
-                connection.disconnect()
-            }
-        }
-
-    private fun localized(json: JSONObject): String {
-        if (json.has("en")) return json.optString("en")
-        val keys = json.keys()
-        return if (keys.hasNext()) json.optString(keys.next()) else ""
-    }
-
-    override suspend fun search(query: String): List<SourceTitle> {
-        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-
-        val searchPart = if (query.isBlank()) {
-            "order%5BfollowedCount%5D=desc"
-        } else {
-            "title=$encoded"
-        }
-
-        val response = request(
-            "/manga?$searchPart" +
-                "&limit=20" +
-                "&contentRating%5B%5D=safe" +
-                "&includes%5B%5D=cover_art"
-        )
-
-        val data = response.optJSONArray("data") ?: return emptyList()
-
-        return (0 until data.length()).mapNotNull { index ->
-            val manga = data.optJSONObject(index) ?: return@mapNotNull null
-            val attributes = manga.optJSONObject("attributes")
-                ?: return@mapNotNull null
-
-            val title = localized(
-                attributes.optJSONObject("title") ?: JSONObject()
-            )
-
-            val description = localized(
-                attributes.optJSONObject("description") ?: JSONObject()
-            )
-
-            val relationships = manga.optJSONArray("relationships")
-            var coverUrl: String? = null
-
-            if (relationships != null) {
-                for (i in 0 until relationships.length()) {
-                    val relation = relationships.optJSONObject(i) ?: continue
-                    if (relation.optString("type") == "cover_art") {
-                        val filename = relation
-                            .optJSONObject("attributes")
-                            ?.optString("fileName")
-                            .orEmpty()
-
-                        if (filename.isNotBlank()) {
-                            coverUrl =
-                                "https://uploads.mangadex.org/covers/" +
-                                "${manga.optString("id")}/$filename.256.jpg"
-                        }
+    override suspend fun search(query: String): List<SourceTitle> = withContext(Dispatchers.IO) {
+        require(query.isNotBlank()) { "Enter a title to search." }
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val json = getJson("$api/manga?title=$q&limit=30&includes[]=cover_art&order[relevance]=desc")
+        val data = json.optJSONArray("data") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                val attrs = item.optJSONObject("attributes") ?: continue
+                val id = item.optString("id")
+                val titles = attrs.optJSONObject("title")
+                val title = titles?.optString("en")?.takeIf { it.isNotBlank() }
+                    ?: titles?.keys()?.asSequence()?.mapNotNull { titles.optString(it).takeIf(String::isNotBlank) }?.firstOrNull()
+                    ?: "Untitled"
+                val descriptionObj = attrs.optJSONObject("description")
+                val description = descriptionObj?.optString("en")?.takeIf { it.isNotBlank() } ?: ""
+                val rels = item.optJSONArray("relationships")
+                var coverFile: String? = null
+                if (rels != null) for (r in 0 until rels.length()) {
+                    val rel = rels.optJSONObject(r) ?: continue
+                    if (rel.optString("type") == "cover_art") {
+                        coverFile = rel.optJSONObject("attributes")?.optString("fileName")
                         break
                     }
                 }
+                add(SourceTitle(id, title, description, coverFile?.let { "$coverBase/$id/$it.256.jpg" },
+                    sourceId = id, sourceName = displayName, sourceUrl = "https://mangadex.org/title/$id"))
             }
-
-            SourceTitle(
-                id = manga.optString("id"),
-                title = title.ifBlank { "Untitled" },
-                description = description,
-                coverUrl = coverUrl
-            )
         }
     }
 
-
-    override suspend fun chapters(titleId: String): List<SourceChapter> {
-        val allChapters = mutableListOf<SourceChapter>()
-        var offset = 0
-        val limit = 500
-
-        while (true) {
-            val response = request(
-                "/manga/$titleId/feed" +
-                    "?limit=$limit" +
-                    "&offset=$offset" +
-                    "&translatedLanguage%5B%5D=en" +
-                    "&contentRating%5B%5D=safe" +
-                    "&order%5Bchapter%5D=desc"
-            )
-
-            val data = response.optJSONArray("data") ?: break
-            if (data.length() == 0) break
-
-            for (index in 0 until data.length()) {
-                val chapter = data.optJSONObject(index) ?: continue
-                val attributes = chapter.optJSONObject("attributes") ?: continue
-
-                val numberText = attributes.optString("chapter")
-                val number = numberText.toFloatOrNull()
-                val title = attributes.optString("title")
-
-                allChapters.add(
-                    SourceChapter(
-                        id = chapter.optString("id"),
-                        name = when {
-                            title.isNotBlank() -> title
-                            number != null -> "Chapter $number"
-                            else -> "Chapter"
-                        },
-                        number = number
-                    )
-                )
+    override suspend fun chapters(titleId: String): List<SourceChapter> = withContext(Dispatchers.IO) {
+        require(titleId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex title ID." }
+        val json = getJson("$api/manga/$titleId/feed?limit=500&translatedLanguage[]=en&order[chapter]=asc&includes[]=scanlation_group")
+        val data = json.optJSONArray("data") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                val attrs = item.optJSONObject("attributes") ?: continue
+                val number = attrs.optString("chapter").toFloatOrNull()
+                val name = attrs.optString("title").takeIf { it.isNotBlank() } ?: number?.let { "Chapter $it" } ?: "Chapter"
+                add(SourceChapter(item.optString("id"), name, number, attrs.optString("translatedLanguage"), attrs.optInt("pages").takeIf { it > 0 }))
             }
-
-            offset += data.length()
-
-            val total = response.optInt("total", offset)
-            if (offset >= total) break
         }
-
-        return allChapters
     }
 
-    override suspend fun pages(chapterId: String): List<String> {
-        val response = request("/at-home/server/$chapterId")
-        val base = response.optString("baseUrl")
-        val chapter = response.optJSONObject("chapter") ?: return emptyList()
+    /** Returns provider page URLs. These can be browsed only where source terms permit; caller must not bypass access controls. */
+    override suspend fun pages(chapterId: String): List<String> = withContext(Dispatchers.IO) {
+        require(chapterId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex chapter ID." }
+        val json = getJson("https://api.mangadex.org/at-home/server/$chapterId")
+        val base = json.optString("baseUrl")
+        val chapter = json.optJSONObject("chapter") ?: error("MangaDex returned no chapter data.")
         val hash = chapter.optString("hash")
-        val files = chapter.optJSONArray("dataSaver") ?: return emptyList()
+        val files = chapter.optJSONArray("data") ?: error("MangaDex returned no page list.")
+        require(base.startsWith("https://") && hash.isNotBlank()) { "Invalid MangaDex page response." }
+        buildList { for (i in 0 until files.length()) {
+            val file = files.optString(i)
+            if (file.isNotBlank() && !file.contains("..") && !file.contains('/')) add("$base/data/$hash/$file")
+        } }
+    }
 
-        if (base.isBlank() || hash.isBlank()) return emptyList()
-
-        return (0 until files.length()).mapNotNull { index ->
-            val filename = files.optString(index)
-            if (filename.isBlank()) null
-            else "$base/data-saver/$hash/$filename"
+    private fun getJson(address: String): JSONObject {
+        val connection = (URL(address).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "Shirowa/1.5 (Android reader; contact: user-configured)")
+            setRequestProperty("Accept", "application/json")
         }
+        try {
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) error("MangaDex API returned HTTP $code")
+            return JSONObject(body)
+        } finally { connection.disconnect() }
     }
 }

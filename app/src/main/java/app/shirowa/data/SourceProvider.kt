@@ -1,11 +1,6 @@
 package app.shirowa.data
 
-/**
- * Adapter boundary for content sources.
- *
- * Implementations should use sources the user is authorized to access and must
- * respect each provider's terms, rate limits, and access controls.
- */
+/** A source adapter may expose only capabilities permitted by that source's terms/API. */
 interface SourceProvider {
     val id: String
     val displayName: String
@@ -18,11 +13,30 @@ data class SourceTitle(
     val id: String,
     val title: String,
     val description: String,
-    val coverUrl: String?
+    val coverUrl: String?,
+    val sourceId: String = "",
+    val sourceName: String = "",
+    val language: String? = null,
+    val chapterCount: Int? = null,
+    val sourceUrl: String? = null
 )
 
 data class SourceChapter(
     val id: String,
     val name: String,
-    val number: Float?
+    val number: Float?,
+    val language: String? = null,
+    val pageCount: Int? = null
+)
+
+enum class SourceCategory { OFFICIAL, COMMUNITY, SCANLATION }
+enum class SourceMode { NATIVE_API, WEB_ONLY }
+
+data class SourceEntry(
+    val id: String,
+    val name: String,
+    val url: String,
+    val category: SourceCategory,
+    val mode: SourceMode,
+    val note: String = ""
 )

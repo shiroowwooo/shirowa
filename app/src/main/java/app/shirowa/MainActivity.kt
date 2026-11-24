@@ -50,6 +50,7 @@ import coil.request.ImageRequest
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import app.shirowa.data.*
+import app.shirowa.ui.SourceBrowseScreen
 import app.shirowa.downloads.DownloadCheckpoint
 import app.shirowa.downloads.OfflineDownloadScheduler
 import app.shirowa.importer.ArchiveImporter
@@ -247,7 +248,7 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                     when (tab) {
                         "Library" -> LibraryScreen(library, Modifier.padding(padding),
                             onSelect = { selected = it }, onImport = { picker.launch(arrayOf("*/*")) })
-                        "Browse" -> BrowseScreen(Modifier.padding(padding))
+                        "Browse" -> SourceBrowseScreen(Modifier.padding(padding))
                         "History" -> HistoryScreen(history, Modifier.padding(padding), onSelect = { selected = it })
                         "Downloads" -> DownloadsScreen(
                             downloads = downloads,
