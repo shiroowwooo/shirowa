@@ -1,12 +1,59 @@
 package app.shirowa.data
 
-/** Curated source directory. Native parser compatibility depends on each site template and public availability. */
 object SourceDirectory {
+    private val catalogCapabilities = setOf(
+        SourceCapability.CATALOG, SourceCapability.MANGA_DETAILS
+    )
+    private val experimentalCapabilities = setOf(
+        SourceCapability.SEARCH, SourceCapability.CATALOG, SourceCapability.MANGA_DETAILS,
+        SourceCapability.CHAPTER_LIST, SourceCapability.CHAPTER_PAGES
+    )
+    private val mangaDexCapabilities = experimentalCapabilities + setOf(
+        SourceCapability.READING, SourceCapability.UNIFIED_CHAPTER_SEARCH
+    )
+
     val entries: List<SourceEntry> = buildList {
-        fun official(name: String, url: String) = add(SourceEntry("official-" + size, name, url, SourceCategory.OFFICIAL, SourceMode.UNAVAILABLE))
-        fun community(name: String, url: String, native: Boolean = false) = add(SourceEntry(name.lowercase().replace(Regex("[^a-z0-9]+"), "-"), name, url, SourceCategory.COMMUNITY, if (native) SourceMode.NATIVE_API else SourceMode.NATIVE_PARSER))
-        fun group(name: String, url: String) = add(SourceEntry("group-" + size, name, url, SourceCategory.SCANLATION, SourceMode.NATIVE_PARSER, "Group/site listing; availability varies"))
-        // Official platforms and publisher catalogs (30)
+        fun official(name: String, url: String) = add(SourceEntry(
+            "official-" + size, name, url, SourceCategory.OFFICIAL, SourceMode.UNAVAILABLE,
+            status = SourceImplementationStatus.UNAVAILABLE
+        ))
+        fun community(name: String, url: String, native: Boolean = false) {
+            val id = name.lowercase().replace(Regex("[^a-z0-9]+"), "-")
+            when (name) {
+                "MangaDex" -> add(SourceEntry(
+                    "mangadex", name, url, SourceCategory.COMMUNITY, SourceMode.NATIVE_API,
+                    status = SourceImplementationStatus.DEDICATED_API,
+                    capabilities = mangaDexCapabilities,
+                    readingVerified = false
+                ))
+                "MyAnimeList Manga", "Kitsu", "AniList Manga", "MangaUpdates",
+                "Anime-Planet", "Novel Updates" -> add(SourceEntry(
+                    id, name, url, SourceCategory.COMMUNITY, SourceMode.UNAVAILABLE,
+                    note = "Catalog metadata only; no native chapter-page adapter is registered.",
+                    status = SourceImplementationStatus.CATALOG_ONLY,
+                    capabilities = catalogCapabilities
+                ))
+                else -> add(SourceEntry(
+                    id, name, url, SourceCategory.COMMUNITY,
+                    if (native) SourceMode.NATIVE_API else SourceMode.NATIVE_PARSER,
+                    note = "Generic Madara/Themesia selectors are implemented; this source has not been individually verified.",
+                    status = SourceImplementationStatus.PARSER_UNVERIFIED,
+                    capabilities = experimentalCapabilities,
+                    readingVerified = false
+                ))
+            }
+        }
+        fun group(name: String, url: String) {
+            add(SourceEntry(
+                "group-" + size, name, url, SourceCategory.SCANLATION, SourceMode.NATIVE_PARSER,
+                note = "Generic HTML parser implemented; source-specific compatibility is unverified.",
+                status = SourceImplementationStatus.PARSER_UNVERIFIED,
+                capabilities = experimentalCapabilities,
+                readingVerified = false
+            ))
+        }
+
+        // Official publisher/platform entries: unavailable until a documented permitted integration exists.
         official("WEBTOON", "https://www.webtoons.com/"); official("MANGA Plus", "https://mangaplus.shueisha.co.jp/")
         official("VIZ Manga", "https://www.viz.com/"); official("K MANGA", "https://kmanga.kodansha.com/")
         official("Manta", "https://manta.net/"); official("Tapas", "https://tapas.io/")
@@ -22,7 +69,8 @@ object SourceDirectory {
         official("Manga UP!", "https://global.manga-up.com/"); official("MangaHot", "https://mangahot.jp/")
         official("Sunday Webry", "https://www.sunday-webry.com/"); official("Magazine Pocket", "https://pocket.shonenmagazine.com/")
         official("Ganma!", "https://ganma.jp/"); official("Cycomi", "https://cycomi.com/")
-        // Community catalogs / documented API discovery (35)
+
+        // Community catalog/API and HTML-template sources.
         community("MangaDex", "https://mangadex.org/", true); community("MangaUpdates", "https://www.mangaupdates.com/")
         community("AniList Manga", "https://anilist.co/search/manga"); community("MyAnimeList Manga", "https://myanimelist.net/manga.php")
         community("Kitsu", "https://kitsu.io/manga"); community("Anime-Planet", "https://www.anime-planet.com/manga/")
@@ -41,7 +89,8 @@ object SourceDirectory {
         community("MangaPill", "https://mangapill.com/"); community("MangaZip", "https://mangazip.org/")
         community("MangaDex Forums", "https://forums.mangadex.org/"); community("MangaCola", "https://mangacola.com/")
         community("MangaHihi", "https://mangahihi.com/")
-        // Scanlation-group sites / group catalogs (35). Web-only by design.
+
+        // Group and scanlation directory entries remain experimental until individually validated.
         group("Asura Scans", "https://asuracomic.net/"); group("Reaper Scans", "https://reaperscans.com/")
         group("Flame Comics", "https://flamecomics.com/"); group("Luminous Scans", "https://luminousscans.com/")
         group("Void Scans", "https://void-scans.com/"); group("Reset Scans", "https://reset-scans.com/")

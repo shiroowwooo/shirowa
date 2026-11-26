@@ -1,0 +1,94 @@
+package app.shirowa.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/** MangaDex public API adapter. Uses official API endpoints; no HTML scraping or auth bypass. */
+class MangaDexProvider : SourceProvider {
+    override val id = "mangadex"
+    override val displayName = "MangaDex"
+    private val api = "https://api.mangadex.org"
+    private val coverBase = "https://uploads.mangadex.org/covers"
+
+    override suspend fun search(query: String): List<SourceTitle> = withContext(Dispatchers.IO) {
+        require(query.isNotBlank()) { "Enter a title to search." }
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val json = getJson("$api/manga?title=$q&limit=30&includes[]=cover_art&order[relevance]=desc")
+        val data = json.optJSONArray("data") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                val attrs = item.optJSONObject("attributes") ?: continue
+                val id = item.optString("id")
+                val titles = attrs.optJSONObject("title")
+                val title = titles?.optString("en")?.takeIf { it.isNotBlank() }
+                    ?: titles?.keys()?.asSequence()?.mapNotNull { titles.optString(it).takeIf(String::isNotBlank) }?.firstOrNull()
+                    ?: "Untitled"
+                val descriptionObj = attrs.optJSONObject("description")
+                val description = descriptionObj?.optString("en")?.takeIf { it.isNotBlank() } ?: ""
+                val rels = item.optJSONArray("relationships")
+                var coverFile: String? = null
+                if (rels != null) for (r in 0 until rels.length()) {
+                    val rel = rels.optJSONObject(r) ?: continue
+                    if (rel.optString("type") == "cover_art") {
+                        coverFile = rel.optJSONObject("attributes")?.optString("fileName")
+                        break
+                    }
+                }
+                add(SourceTitle(id, title, description, coverFile?.let { "$coverBase/$id/$it.256.jpg" },
+                    sourceId = this@MangaDexProvider.id, sourceName = displayName, sourceUrl = "https://mangadex.org/title/$id"))
+            }
+        }
+    }
+
+    override suspend fun chapters(titleId: String): List<SourceChapter> = withContext(Dispatchers.IO) {
+        require(titleId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex title ID." }
+        val json = getJson("$api/manga/$titleId/feed?limit=500&translatedLanguage[]=en&order[chapter]=asc&includes[]=scanlation_group")
+        val data = json.optJSONArray("data") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until data.length()) {
+                val item = data.optJSONObject(i) ?: continue
+                val attrs = item.optJSONObject("attributes") ?: continue
+                val number = attrs.optString("chapter").toFloatOrNull()
+                val name = attrs.optString("title").takeIf { it.isNotBlank() } ?: number?.let { "Chapter $it" } ?: "Chapter"
+                add(ChapterItem(item.optString("id"), name, number, attrs.optString("translatedLanguage"), attrs.optInt("pages").takeIf { it > 0 }, "https://mangadex.org/chapter/${item.optString("id")}"))
+            }
+        }
+    }
+
+    /** Returns provider page URLs. These can be browsed only where source terms permit; caller must not bypass access controls. */
+    override suspend fun pages(chapterId: String): List<PageItem> = withContext(Dispatchers.IO) {
+        require(chapterId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex chapter ID." }
+        val json = getJson("https://api.mangadex.org/at-home/server/$chapterId")
+        val base = json.optString("baseUrl")
+        val chapter = json.optJSONObject("chapter") ?: error("MangaDex returned no chapter data.")
+        val hash = chapter.optString("hash")
+        val files = chapter.optJSONArray("data") ?: error("MangaDex returned no page list.")
+        require(base.startsWith("https://") && hash.isNotBlank()) { "Invalid MangaDex page response." }
+        buildList { for (i in 0 until files.length()) {
+            val file = files.optString(i)
+            if (file.isNotBlank() && !file.contains("..") && !file.contains('/')) add(PageItem("$base/data/$hash/$file", i, "https://mangadex.org/"))
+        } }
+    }
+
+    private fun getJson(address: String): JSONObject {
+        val connection = (URL(address).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("User-Agent", "Shirowa/1.6 (Android native source adapter)")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) error("MangaDex API returned HTTP $code")
+            return JSONObject(body)
+        } finally { connection.disconnect() }
+    }
+}

@@ -27,11 +27,22 @@ data class ChapterItem(
 
 data class PageItem(val url: String, val index: Int, val referer: String? = null)
 
-// Compatibility aliases for existing UI and provider call sites during migration.
 typealias SourceTitle = MangaItem
 typealias SourceChapter = ChapterItem
 
-/** Implementations must use public endpoints/pages and must not bypass login, DRM, or paywalls. */
+/** Capabilities are independent: catalog access never implies chapter-reading support. */
+enum class SourceCapability {
+    SEARCH, CATALOG, MANGA_DETAILS, CHAPTER_LIST, CHAPTER_PAGES, READING, UNIFIED_CHAPTER_SEARCH
+}
+
+enum class SourceImplementationStatus {
+    DEDICATED_API,
+    TESTED_NATIVE_PARSER,
+    PARSER_UNVERIFIED,
+    CATALOG_ONLY,
+    UNAVAILABLE
+}
+
 interface SourceProvider {
     val id: String
     val displayName: String
@@ -50,5 +61,43 @@ data class SourceEntry(
     val url: String,
     val category: SourceCategory,
     val mode: SourceMode,
-    val note: String = ""
-)
+    val note: String = "",
+    val status: SourceImplementationStatus = when (mode) {
+        SourceMode.NATIVE_API -> SourceImplementationStatus.DEDICATED_API
+        SourceMode.NATIVE_PARSER -> SourceImplementationStatus.PARSER_UNVERIFIED
+        SourceMode.UNAVAILABLE -> SourceImplementationStatus.UNAVAILABLE
+    },
+    val capabilities: Set<SourceCapability> = when (mode) {
+        SourceMode.NATIVE_API, SourceMode.NATIVE_PARSER -> setOf(
+            SourceCapability.SEARCH, SourceCapability.CATALOG,
+            SourceCapability.MANGA_DETAILS, SourceCapability.CHAPTER_LIST
+        )
+        SourceMode.UNAVAILABLE -> emptySet()
+    },
+    /** True only after source-specific chapter/page behavior has been verified. */
+    val readingVerified: Boolean = false
+) {
+    val canSearch: Boolean get() = SourceCapability.SEARCH in capabilities
+    val canReadChapters: Boolean get() = readingVerified &&
+        SourceCapability.CHAPTER_LIST in capabilities &&
+        SourceCapability.CHAPTER_PAGES in capabilities &&
+        SourceCapability.READING in capabilities
+    val canUseUnifiedChapterSearch: Boolean get() = canReadChapters &&
+        SourceCapability.UNIFIED_CHAPTER_SEARCH in capabilities
+
+    val statusLabel: String get() = when (status) {
+        SourceImplementationStatus.DEDICATED_API -> "Dedicated API integration"
+        SourceImplementationStatus.TESTED_NATIVE_PARSER -> "Tested native parser"
+        SourceImplementationStatus.PARSER_UNVERIFIED -> "Parser implemented · compatibility not verified"
+        SourceImplementationStatus.CATALOG_ONLY -> "Catalog information · no chapter reader"
+        SourceImplementationStatus.UNAVAILABLE -> "Unavailable · no native integration"
+    }
+}
+
+/** Policy helpers used by Browse and unified search. */
+object SourceCapabilityPolicy {
+    fun searchable(entries: List<SourceEntry>): List<SourceEntry> = entries.filter { it.canSearch }
+    fun readable(entries: List<SourceEntry>): List<SourceEntry> = entries.filter { it.canReadChapters }
+    fun unifiedChapterSearch(entries: List<SourceEntry>): List<SourceEntry> =
+        entries.filter { it.canUseUnifiedChapterSearch }
+}

@@ -23,7 +23,7 @@ class MangaDexProvider : SourceProvider {
             for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
                 val attrs = item.optJSONObject("attributes") ?: continue
-                val id = item.optString("id")
+                val id = item.optString("id").takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) } ?: continue
                 val titles = attrs.optJSONObject("title")
                 val title = titles?.optString("en")?.takeIf { it.isNotBlank() }
                     ?: titles?.keys()?.asSequence()?.mapNotNull { titles.optString(it).takeIf(String::isNotBlank) }?.firstOrNull()
@@ -39,7 +39,8 @@ class MangaDexProvider : SourceProvider {
                         break
                     }
                 }
-                add(SourceTitle(id, title, description, coverFile?.let { "$coverBase/$id/$it.256.jpg" },
+                if (title.isBlank()) continue
+                add(SourceTitle(id, title, description, coverFile?.takeIf { it.isNotBlank() }?.let { "$coverBase/$id/$it.256.jpg" },
                     sourceId = this@MangaDexProvider.id, sourceName = displayName, sourceUrl = "https://mangadex.org/title/$id"))
             }
         }
@@ -55,7 +56,8 @@ class MangaDexProvider : SourceProvider {
                 val attrs = item.optJSONObject("attributes") ?: continue
                 val number = attrs.optString("chapter").toFloatOrNull()
                 val name = attrs.optString("title").takeIf { it.isNotBlank() } ?: number?.let { "Chapter $it" } ?: "Chapter"
-                add(ChapterItem(item.optString("id"), name, number, attrs.optString("translatedLanguage"), attrs.optInt("pages").takeIf { it > 0 }, "https://mangadex.org/chapter/${item.optString("id")}"))
+                val chapterId = item.optString("id").takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) } ?: continue
+                add(ChapterItem(chapterId, name, number, attrs.optString("translatedLanguage").takeIf { it.isNotBlank() }, attrs.optInt("pages").takeIf { it > 0 }, "https://mangadex.org/chapter/$chapterId"))
             }
         }
     }
@@ -68,10 +70,12 @@ class MangaDexProvider : SourceProvider {
         val chapter = json.optJSONObject("chapter") ?: error("MangaDex returned no chapter data.")
         val hash = chapter.optString("hash")
         val files = chapter.optJSONArray("data") ?: error("MangaDex returned no page list.")
-        require(base.startsWith("https://") && hash.isNotBlank()) { "Invalid MangaDex page response." }
+        require(base.startsWith("https://") && hash.isNotBlank() && files.length() > 0) { "Invalid or empty MangaDex page response." }
         buildList { for (i in 0 until files.length()) {
             val file = files.optString(i)
-            if (file.isNotBlank() && !file.contains("..") && !file.contains('/')) add(PageItem("$base/data/$hash/$file", i, "https://mangadex.org/"))
+            if (file.isNotBlank() && !file.contains("..") && !file.contains('/') && !file.contains(92.toChar())) {
+                add(PageItem("$base/data/$hash/$file", i, "https://mangadex.org/"))
+            }
         } }
     }
 
@@ -88,6 +92,7 @@ class MangaDexProvider : SourceProvider {
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) error("MangaDex API returned HTTP $code")
+            require(body.isNotBlank()) { "MangaDex API returned an empty response." }
             return JSONObject(body)
         } finally { connection.disconnect() }
     }

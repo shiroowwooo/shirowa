@@ -1,27 +1,35 @@
-# Shirowa native source integration (v1.6.1 patch)
+# Shirowa source registry capability profiles (updated patch)
 
-## What changed
+## Registry model
 
-- Removed the directory's external-browser launch path. Source selection and search stay in Compose screens.
-- Added normalized `MangaItem`, `ChapterItem`, and `PageItem` models and a `SourceProvider` contract.
-- Kept MangaDex as a native REST API provider and added a reusable OkHttp + Jsoup HTML provider for common Madara and Themesia/MangaStream-derived selectors.
-- Replaced the source browse flow with native source selection, unified search, result cards, manga details, chapter lists, and an Add to Library action.
-- Chapter selection extracts page image URLs, downloads permitted public images into Shirowa's private storage, stores a Room `ChapterEntity`, then opens the existing built-in reader with the saved chapter ID.
-- Added source ID, remote manga ID, and source URL columns to the Library entity with a Room 5→6 migration; included these fields in portable library backups while retaining compatibility with format v1 backups.
-- Added optional Referer support to the page downloader for ordinary public image endpoints that validate their source page.
+Each `SourceEntry` has an explicit `SourceImplementationStatus`, a set of independent `SourceCapability` flags, and a `readingVerified` gate. The UI no longer infers functionality from `SourceMode` alone.
 
-## Adapter coverage and limits
+- `DEDICATED_API`: a source-specific API adapter is present.
+- `TESTED_NATIVE_PARSER`: reserved for parsers with source-specific test evidence.
+- `PARSER_UNVERIFIED`: a generic parser implementation exists, but this site has not been individually validated.
+- `CATALOG_ONLY`: metadata/catalog classification; no chapter reader.
+- `UNAVAILABLE`: no active native integration.
 
-The directory contains 100 entries: 30 official publisher/platform entries, 35 community entries, and 35 scanlation/group entries. MangaDex has a dedicated API adapter. The 70 community/scanlation entries are wired to the reusable Madara/Themesia-style parser; that is a template adapter, not a claim that all 70 sites have been individually validated. A site can still fail if it uses a different theme, client-side-only rendering, Cloudflare challenges, login, or a changed selector set.
+Capabilities are independent: `CATALOG` does not imply `SEARCH`, `CHAPTER_LIST` does not imply page extraction, and page extraction does not imply reading is enabled. Chapter reading and unified chapter search require `readingVerified` plus the corresponding capability flags.
 
-The 30 official platforms are deliberately marked unavailable until a documented public API or permitted integration is implemented. Shirowa must not bypass subscriptions, DRM, authentication, or access controls. No source opens its website in a WebView or external browser.
+## Current directory classification
 
-## Validation performed on this patch
+- MangaDex is the only dedicated API adapter in this patch. Its reader capability remains gated until the source's chapter/page flow is verified on-device.
+- MyAnimeList Manga, Kitsu, AniList Manga, MangaUpdates, Anime-Planet, and Novel Updates are classified as catalog/metadata-only entries. This patch does not claim a native chapter reader or a working catalog API for these entries.
+- Community and scanlation entries using the shared Madara/Themesia-style HTML provider are marked `PARSER_UNVERIFIED`. They can be tried for catalog search where a provider is registered, but their chapter rows are locked and they cannot participate in unified chapter search until individually verified.
+- Official publisher/platform entries remain unavailable until a documented, permitted integration is implemented.
+- Custom HTTPS sources use the same unverified parser status and are not reading-enabled by default.
 
-- ZIP integrity of the input source snapshot passed.
-- `scripts/test-source-smoke.sh` passed, including the existing policy suites, backup smoke suite, Room source/stub compile, and the new 5→6 migration smoke test.
-- Migration 3→4, 4→5, and 5→6 smoke tests passed individually.
-- Shell syntax checks passed.
-- Source scan found no `WebView`, `Intent.ACTION_VIEW`, or `startActivity(...)` references in active `app/src/main` sources.
+## UI and failure handling
 
-An Android Gradle build and on-device source/runtime tests were **not** run in this environment because no Gradle executable or Android SDK is available here. Build and test the patch on the Termux project before publishing it.
+The Sources UI shows a status label and capability summary per entry, with filters for reading, catalog-only, experimental, and API classifications. Search toggles are only shown when a native search provider is actually registered. Chapter selection is gated by `canReadChapters`; page URLs must be HTTPS and the downloader must return at least one local file before the existing reader is opened.
+
+HTTP errors, empty responses, missing chapters/pages, invalid IDs, and failed downloads are surfaced as UI messages rather than creating an empty reader chapter. The existing Room-backed Library and built-in reader route are retained.
+
+## Verification limits
+
+This patch was edited from the uploaded v1.6.1 patch archive, which is a partial overlay rather than a complete Android project. Static consistency checks can be performed here, but an Android Gradle build and device/runtime source tests must be run in the user's complete Termux project. No source is labeled `TESTED_NATIVE_PARSER` without evidence. MangaDex is not marked reading-verified until the user confirms its live chapter/page flow on-device.
+
+## Applying this overlay
+
+Back up the project first, then extract this ZIP into the Shirowa project root and allow the listed files to overwrite their matching paths. This archive is a source overlay, not a complete Android project. After applying it, run `gradle :app:assembleDebug` in the complete project, then run `python3 scripts/tests/source_registry_profile_smoke.py`. Do not publish a release until the Android build and device checks pass.

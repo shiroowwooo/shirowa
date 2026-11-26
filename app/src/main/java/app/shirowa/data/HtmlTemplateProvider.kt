@@ -139,6 +139,8 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
 object SourceProviderRegistry {
     fun providers(entries: List<SourceEntry> = SourceDirectory.entries): List<SourceProvider> = buildList {
         add(MangaDexProvider())
-        entries.filter { it.mode == SourceMode.NATIVE_PARSER }.forEach { entry -> add(HtmlTemplateProvider(entry)) }
+        entries.filter {
+            it.mode == SourceMode.NATIVE_PARSER && it.canSearch
+        }.forEach { entry -> add(HtmlTemplateProvider(entry)) }
     }.distinctBy { it.id }
 }

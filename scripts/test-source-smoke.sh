@@ -62,3 +62,4 @@ kotlin -classpath "$CLASSES" app.shirowa.reader.ReaderProgressSmokeKt
 bash "$ROOT/scripts/test-library-backup.sh"
 bash "$ROOT/scripts/test-room-source.sh"
 python3 "$ROOT/scripts/tests/migration_5_6_smoke.py"
+\npython3 "$ROOT/scripts/tests/source_registry_profile_smoke.py"\n

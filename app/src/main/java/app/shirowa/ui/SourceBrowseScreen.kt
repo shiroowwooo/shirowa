@@ -3,6 +3,8 @@ package app.shirowa.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +48,7 @@ fun SourceBrowseScreen(
     var directoryQuery by remember { mutableStateOf("") }
     var customUrl by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
+    var capabilityFilter by remember { mutableStateOf("All") }
     var showingDirectory by remember { mutableStateOf(true) }
     var selectedProvider by remember { mutableStateOf<SourceProvider?>(null) }
     var selectedManga by remember { mutableStateOf<MangaItem?>(null) }
@@ -84,7 +87,11 @@ fun SourceBrowseScreen(
 
     fun runSearch() {
         if (query.isBlank()) { message = "Enter a title to search."; return }
-        val active = if (selectedProvider != null) listOf(selectedProvider!!) else providers.filter { settings.isEnabled(it.id) }
+        val readableOrCatalogProviders = if (selectedProvider != null) listOf(selectedProvider!!) else
+            providers.filter { provider ->
+                settings.isEnabled(provider.id) && allEntries.any { it.id == provider.id && it.canSearch }
+            }
+        val active = readableOrCatalogProviders
         if (active.isEmpty()) { message = "Enable a native source in Directory first."; return }
         scope.launch {
             busy = true
@@ -132,20 +139,30 @@ fun SourceBrowseScreen(
     }
 
     fun readChapter(manga: MangaItem, chapter: ChapterItem) {
-        val provider = providers.firstOrNull { it.id == manga.sourceId } ?: return
+        val sourceEntry = allEntries.firstOrNull { it.id == manga.sourceId }
+        if (sourceEntry?.canReadChapters != true) {
+            message = "Chapter reading is disabled for this source until its chapter and page support is verified."
+            return
+        }
+        val provider = providers.firstOrNull { it.id == manga.sourceId } ?: run {
+            message = "No reading adapter is registered for this source."
+            return
+        }
         scope.launch {
             busy = true
             message = "Loading chapter pages…"
             try {
                 val pageItems = provider.pages(chapter.id)
-                require(pageItems.isNotEmpty()) { "This chapter has no readable pages." }
+                val safePages = pageItems.filter { it.url.startsWith("https://", ignoreCase = true) && it.url.isNotBlank() }
+                require(safePages.isNotEmpty()) { "This chapter has no valid HTTPS reader pages." }
                 val libraryItem = persistManga(manga)
                 val localChapterId = stableId("chapter", manga.sourceId, chapter.id).take(72)
                 val files = OfflinePageDownloader(context.filesDir).downloadChapter(
                     localChapterId,
-                    pageItems.map { it.url },
+                    safePages.map { it.url },
                     referer = chapter.url ?: manga.sourceUrl
                 )
+                require(files.isNotEmpty()) { "No chapter pages could be downloaded. The source may block image requests or use an unsupported page host." }
                 val previousChapter = repository.getChapters(libraryItem.id).firstOrNull { it.id == localChapterId }
                 val chapterRow = ChapterEntity(
                     id = localChapterId,
@@ -196,14 +213,16 @@ fun SourceBrowseScreen(
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chapters, key = { it.id }) { chapter ->
-                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp)).clickable(enabled = !busy) {
+                        val sourceCanRead = allEntries.firstOrNull { it.id == manga.sourceId }?.canReadChapters == true
+                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp)).clickable(enabled = !busy && sourceCanRead) {
                             readChapter(manga, chapter)
                         }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(chapter.name, fontWeight = FontWeight.Medium)
                                 chapter.language?.takeIf { it.isNotBlank() }?.let { Text(it, color = BrowseMuted, style = MaterialTheme.typography.labelSmall) }
                             }
-                            Icon(Icons.Default.PlayArrow, "Read chapter", tint = BrowseAccent)
+                            if (sourceCanRead) Icon(Icons.Default.PlayArrow, "Read chapter", tint = BrowseAccent)
+                            else Icon(Icons.Default.Lock, "Reading not verified", tint = BrowseMuted)
                         }
                     }
                 }
@@ -226,12 +245,27 @@ fun SourceBrowseScreen(
                                 custom.clear(); custom.addAll(settings.customSources()); customUrl = ""; message = "Custom source added. Its HTML template must be compatible."
                             } else message = "Enter a valid HTTPS URL."
                         }) { Icon(Icons.Default.Add, "Add source") } })
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf("All", "Reading", "Catalog", "Experimental", "API").forEach { item ->
+                            FilterChip(capabilityFilter == item, { capabilityFilter = item }, label = { Text(item) })
+                        }
+                    }
                     val visible = allEntries.filter { entry ->
-                        (filter == "All" || when (filter) {
+                        val categoryMatches = filter == "All" || when (filter) {
                             "Official" -> entry.category == SourceCategory.OFFICIAL
                             "Community" -> entry.category == SourceCategory.COMMUNITY
                             else -> entry.category == SourceCategory.SCANLATION
-                        }) && (directoryQuery.isBlank() || entry.name.contains(directoryQuery, true) || entry.url.contains(directoryQuery, true))
+                        }
+                        val capabilityMatches = when (capabilityFilter) {
+                            "Reading" -> entry.canReadChapters
+                            "Catalog" -> entry.status == SourceImplementationStatus.CATALOG_ONLY
+                            "Experimental" -> entry.status == SourceImplementationStatus.PARSER_UNVERIFIED
+                            "API" -> entry.status == SourceImplementationStatus.DEDICATED_API
+                            else -> true
+                        }
+                        categoryMatches && capabilityMatches &&
+                            (directoryQuery.isBlank() || entry.name.contains(directoryQuery, true) || entry.url.contains(directoryQuery, true))
                     }
                     LazyColumn(contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(visible, key = { it.id }) { entry ->
@@ -243,15 +277,43 @@ fun SourceBrowseScreen(
                                     message = "Search ${entry.name} using its native adapter."
                                 }.padding(vertical = 5.dp)) {
                                     Text(entry.name, fontWeight = FontWeight.Medium)
-                                    Text(when (entry.mode) {
-                                        SourceMode.NATIVE_API -> "Native API"
-                                        SourceMode.NATIVE_PARSER -> "Native HTML parser · compatibility varies"
-                                        SourceMode.UNAVAILABLE -> "No native adapter yet"
-                                    }, color = if (providerAvailable) BrowseAccent else BrowseMuted, style = MaterialTheme.typography.labelSmall)
+                                    Text(entry.statusLabel, color = when (entry.status) {
+                                        SourceImplementationStatus.DEDICATED_API, SourceImplementationStatus.TESTED_NATIVE_PARSER -> BrowseAccent
+                                        SourceImplementationStatus.PARSER_UNVERIFIED -> Color(0xFFE0B66D)
+                                        else -> BrowseMuted
+                                    }, style = MaterialTheme.typography.labelSmall)
+                                    val capabilityLabels = entry.capabilities.mapNotNull { capability ->
+                                        when (capability) {
+                                            SourceCapability.SEARCH -> "Search"
+                                            SourceCapability.CATALOG -> "Catalog"
+                                            SourceCapability.MANGA_DETAILS -> "Details"
+                                            SourceCapability.CHAPTER_LIST -> "Chapters"
+                                            SourceCapability.CHAPTER_PAGES -> "Page URLs"
+                                            SourceCapability.READING -> if (entry.canReadChapters) "Reading" else "Reading locked"
+                                            SourceCapability.UNIFIED_CHAPTER_SEARCH -> if (entry.canUseUnifiedChapterSearch) "Unified search" else "Unified search locked"
+                                        }
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp, bottom = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        capabilityLabels.ifEmpty { listOf("No active capabilities") }.forEach { capability ->
+                                            Surface(color = Color(0xFF292B35), shape = RoundedCornerShape(50.dp)) {
+                                                Text(capability, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                    if (entry.note.isNotBlank()) Text(entry.note, color = BrowseMuted, maxLines = 2,
+                                        style = MaterialTheme.typography.labelSmall)
                                 }
-                                if (entry.mode != SourceMode.UNAVAILABLE) {
-                                    Switch(checked = settings.isEnabled(entry.id), onCheckedChange = { settings.setEnabled(entry.id, it) })
-                                } else Icon(Icons.Default.Lock, "Unavailable natively", tint = BrowseMuted)
+                                if (providerAvailable && entry.canSearch) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text("Search", color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
+                                        Switch(checked = settings.isEnabled(entry.id), onCheckedChange = { settings.setEnabled(entry.id, it) })
+                                    }
+                                } else Icon(Icons.Default.Lock, "No native search adapter", tint = BrowseMuted)
                             }
                         }
                     }
