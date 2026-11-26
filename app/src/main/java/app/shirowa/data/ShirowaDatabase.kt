@@ -5,7 +5,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [LibraryItem::class, ChapterEntity::class, DownloadEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class ShirowaDatabase : RoomDatabase() {

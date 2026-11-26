@@ -4,7 +4,7 @@ import kotlinx.coroutines.flow.ValueFlow
 
 data class LibraryItem(
     val id: String, val title: String, val description: String = "", val coverUrl: String = "",
-    val sourceName: String = "Local", val latestChapter: String = "", val lastReadChapter: String = "",
+    val sourceName: String = "Local", val sourceId: String = "", val sourceMangaId: String = "", val sourceUrl: String = "", val latestChapter: String = "", val lastReadChapter: String = "",
     val lastReadChapterId: String = "", val lastReadAt: Long = 0L, val isFavorite: Boolean = false,
     val addedAt: Long = 0L
 )

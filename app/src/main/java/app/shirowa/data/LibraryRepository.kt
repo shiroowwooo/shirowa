@@ -17,6 +17,7 @@ class LibraryRepository(private val database: ShirowaDatabase) {
     suspend fun backupSnapshot() = libraryDao.snapshotAll() to chapterDao.snapshotAll()
 
     suspend fun add(item: LibraryItem) = libraryDao.upsert(item)
+    suspend fun getLibraryItem(id: String) = libraryDao.getById(id)
     suspend fun addChapter(chapter: ChapterEntity) = chapterDao.upsert(chapter)
 
     /** Keeps a newly imported title and its first chapter in one Room transaction. */

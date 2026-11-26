@@ -18,6 +18,7 @@ import app.shirowa.data.MIGRATION_1_2
 import app.shirowa.data.MIGRATION_2_3
 import app.shirowa.data.MIGRATION_3_4
 import app.shirowa.data.MIGRATION_4_5
+import app.shirowa.data.MIGRATION_5_6
 import app.shirowa.data.ShirowaDatabase
 import app.shirowa.importer.OfflinePageDownloader
 import app.shirowa.storage.DownloadStorageLifecycle
@@ -34,7 +35,7 @@ class ChapterDownloadWorker(
     override suspend fun doWork(): Result {
         val downloadId = inputData.getString(KEY_DOWNLOAD_ID) ?: return Result.failure()
         val db = Room.databaseBuilder(applicationContext, ShirowaDatabase::class.java, "shirowa.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
         try {
             val task = db.downloadDao().get(downloadId) ?: return Result.failure()

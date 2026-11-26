@@ -33,3 +33,12 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         db.execSQL("CREATE INDEX IF NOT EXISTS index_library_lastReadAt_addedAt ON library(lastReadAt, addedAt)")
     }
 }
+
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE library ADD COLUMN sourceId TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE library ADD COLUMN sourceMangaId TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE library ADD COLUMN sourceUrl TEXT NOT NULL DEFAULT ''")
+    }
+}

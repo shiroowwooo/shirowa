@@ -8,6 +8,9 @@ interface LibraryDao {
     @Query("SELECT * FROM library ORDER BY addedAt DESC")
     fun observeAll(): Flow<List<LibraryItem>>
 
+    @Query("SELECT * FROM library WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): LibraryItem?
+
     @Query("SELECT * FROM library ORDER BY addedAt DESC")
     suspend fun snapshotAll(): List<LibraryItem>
 

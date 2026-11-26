@@ -17,6 +17,7 @@ class OfflinePageDownloader(private val filesDir: File) {
     suspend fun downloadChapter(
         chapterId: String,
         pageUrls: List<String>,
+        referer: String? = null,
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
     ): List<File> = withContext(Dispatchers.IO) {
         require(chapterId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "Invalid chapter identifier." }
@@ -63,7 +64,7 @@ class OfflinePageDownloader(private val filesDir: File) {
         try {
             targets.filterNot { it.reusable }.forEach { target ->
                 coroutineContext.ensureActive()
-                val page = downloadPage(folder, target.index, target.url, target.output)
+                val page = downloadPage(folder, target.index, target.url, target.output, referer)
                 totalBytes = DownloadCheckpoint.addBytes(totalBytes, page.length(), MAX_CHAPTER_BYTES)
                     ?: run {
                         page.delete()
@@ -95,10 +96,10 @@ class OfflinePageDownloader(private val filesDir: File) {
         return File(folder, "%05d.%s".format(pageIndex, extension))
     }
 
-    private suspend fun downloadPage(folder: File, pageIndex: Int, pageUrl: String, output: File): File {
+    private suspend fun downloadPage(folder: File, pageIndex: Int, pageUrl: String, output: File, referer: String?): File {
         val url = URI(pageUrl).toURL()
         val temporary = File(folder, output.name + ".part")
-        val connection = openHttpsConnection(url)
+        val connection = openHttpsConnection(url, referer)
         try {
             val responseCode = connection.responseCode
             if (responseCode !in 200..299) {
@@ -138,7 +139,7 @@ class OfflinePageDownloader(private val filesDir: File) {
         }
     }
 
-    private fun openHttpsConnection(initialUrl: URL): HttpURLConnection {
+    private fun openHttpsConnection(initialUrl: URL, referer: String?): HttpURLConnection {
         var current = initialUrl
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
             require(current.protocol.equals("https", ignoreCase = true)) {
@@ -148,7 +149,8 @@ class OfflinePageDownloader(private val filesDir: File) {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Shirowa/0.8 Android")
+                setRequestProperty("User-Agent", "Shirowa/1.6 Android")
+                if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
             }
             connection.connect()
             val code = connection.responseCode

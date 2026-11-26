@@ -40,7 +40,7 @@ class MangaDexProvider : SourceProvider {
                     }
                 }
                 add(SourceTitle(id, title, description, coverFile?.let { "$coverBase/$id/$it.256.jpg" },
-                    sourceId = id, sourceName = displayName, sourceUrl = "https://mangadex.org/title/$id"))
+                    sourceId = this@MangaDexProvider.id, sourceName = displayName, sourceUrl = "https://mangadex.org/title/$id"))
             }
         }
     }
@@ -55,13 +55,13 @@ class MangaDexProvider : SourceProvider {
                 val attrs = item.optJSONObject("attributes") ?: continue
                 val number = attrs.optString("chapter").toFloatOrNull()
                 val name = attrs.optString("title").takeIf { it.isNotBlank() } ?: number?.let { "Chapter $it" } ?: "Chapter"
-                add(SourceChapter(item.optString("id"), name, number, attrs.optString("translatedLanguage"), attrs.optInt("pages").takeIf { it > 0 }))
+                add(ChapterItem(item.optString("id"), name, number, attrs.optString("translatedLanguage"), attrs.optInt("pages").takeIf { it > 0 }, "https://mangadex.org/chapter/${item.optString("id")}"))
             }
         }
     }
 
     /** Returns provider page URLs. These can be browsed only where source terms permit; caller must not bypass access controls. */
-    override suspend fun pages(chapterId: String): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun pages(chapterId: String): List<PageItem> = withContext(Dispatchers.IO) {
         require(chapterId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex chapter ID." }
         val json = getJson("https://api.mangadex.org/at-home/server/$chapterId")
         val base = json.optString("baseUrl")
@@ -71,7 +71,7 @@ class MangaDexProvider : SourceProvider {
         require(base.startsWith("https://") && hash.isNotBlank()) { "Invalid MangaDex page response." }
         buildList { for (i in 0 until files.length()) {
             val file = files.optString(i)
-            if (file.isNotBlank() && !file.contains("..") && !file.contains('/')) add("$base/data/$hash/$file")
+            if (file.isNotBlank() && !file.contains("..") && !file.contains('/')) add(PageItem("$base/data/$hash/$file", i, "https://mangadex.org/"))
         } }
     }
 
@@ -80,7 +80,7 @@ class MangaDexProvider : SourceProvider {
             requestMethod = "GET"
             connectTimeout = 12_000
             readTimeout = 20_000
-            setRequestProperty("User-Agent", "Shirowa/1.5 (Android reader; contact: user-configured)")
+            setRequestProperty("User-Agent", "Shirowa/1.6 (Android native source adapter)")
             setRequestProperty("Accept", "application/json")
         }
         try {

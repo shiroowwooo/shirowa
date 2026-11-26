@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val db = Room.databaseBuilder(applicationContext, ShirowaDatabase::class.java, "shirowa.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
         val repository = LibraryRepository(db)
         setContent { ShirowaApp(repository, ReaderPreferences(applicationContext)) }
     }
@@ -248,7 +248,15 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                     when (tab) {
                         "Library" -> LibraryScreen(library, Modifier.padding(padding),
                             onSelect = { selected = it }, onImport = { picker.launch(arrayOf("*/*")) })
-                        "Browse" -> SourceBrowseScreen(Modifier.padding(padding))
+                        "Browse" -> SourceBrowseScreen(
+                            repository = repository,
+                            modifier = Modifier.padding(padding),
+                            onReadChapter = { item, chapterId ->
+                                selected = item
+                                requestedChapterId = chapterId
+                                reading = true
+                            }
+                        )
                         "History" -> HistoryScreen(history, Modifier.padding(padding), onSelect = { selected = it })
                         "Downloads" -> DownloadsScreen(
                             downloads = downloads,

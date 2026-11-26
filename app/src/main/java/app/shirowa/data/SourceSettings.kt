@@ -9,7 +9,7 @@ class SourceSettings(context: Context) {
     fun isEnabled(id: String): Boolean = prefs.getBoolean("enabled:$id", id == "mangadex")
     fun setEnabled(id: String, enabled: Boolean) { prefs.edit().putBoolean("enabled:$id", enabled).apply() }
     fun customSources(): List<SourceEntry> = prefs.getStringSet("custom_sources", emptySet()).orEmpty().mapNotNull { raw ->
-        val parts = raw.split('|', limit = 2); if (parts.size != 2) null else SourceEntry("custom-${parts[0]}", parts[1], parts[0], SourceCategory.COMMUNITY, SourceMode.WEB_ONLY, "Custom website")
+        val parts = raw.split('|', limit = 2); if (parts.size != 2) null else SourceEntry("custom-${parts[0]}", parts[1], parts[0], SourceCategory.COMMUNITY, SourceMode.NATIVE_PARSER, "Native Madara/Themesia parser (compatibility varies)")
     }
     fun addCustom(raw: String): Boolean {
         val normalized = raw.trim().let { if (it.startsWith("https://", true)) it else "https://$it" }

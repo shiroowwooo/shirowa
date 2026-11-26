@@ -191,6 +191,9 @@ class LibraryBackupService(
             setProperty(p + "description", item.description)
             setProperty(p + "cover_url", item.coverUrl)
             setProperty(p + "source_name", item.sourceName)
+            setProperty(p + "source_id", item.sourceId)
+            setProperty(p + "source_manga_id", item.sourceMangaId)
+            setProperty(p + "source_url", item.sourceUrl)
             setProperty(p + "latest_chapter", item.latestChapter)
             setProperty(p + "last_read_chapter", item.lastReadChapter)
             setProperty(p + "last_read_chapter_id", item.lastReadChapterId)
@@ -218,7 +221,8 @@ class LibraryBackupService(
 
 
     private fun parseManifest(p: Properties): ParsedManifest {
-        require(p.getProperty("format_version")?.toIntOrNull() == FORMAT_VERSION) { "Unsupported Shirowa backup format." }
+        val backupVersion = p.getProperty("format_version")?.toIntOrNull()
+        require(backupVersion != null && backupVersion in 1..FORMAT_VERSION) { "Unsupported Shirowa backup format." }
         val titleCount = requiredInt(p, "title_count", 0, LibraryBackupPolicy.MAX_TITLES)
         val chapterCount = requiredInt(p, "chapter_count", 0, LibraryBackupPolicy.MAX_CHAPTERS)
         val totalPages = (0 until chapterCount).sumOf { chapterIndex ->
@@ -233,6 +237,9 @@ class LibraryBackupService(
                 description = requiredString(p, prefix + "description", 20_000, allowEmpty = true),
                 coverUrl = requiredString(p, prefix + "cover_url", 4_096, allowEmpty = true),
                 sourceName = requiredString(p, prefix + "source_name", 512, allowEmpty = true),
+                sourceId = p.getProperty(prefix + "source_id", ""),
+                sourceMangaId = p.getProperty(prefix + "source_manga_id", ""),
+                sourceUrl = p.getProperty(prefix + "source_url", ""),
                 latestChapter = requiredString(p, prefix + "latest_chapter", 512, allowEmpty = true),
                 lastReadChapter = requiredString(p, prefix + "last_read_chapter", 512, allowEmpty = true),
                 lastReadChapterId = requiredString(p, prefix + "last_read_chapter_id", 80, allowEmpty = true),
@@ -302,6 +309,9 @@ class LibraryBackupService(
         val description: String,
         val coverUrl: String,
         val sourceName: String,
+        val sourceId: String,
+        val sourceMangaId: String,
+        val sourceUrl: String,
         val latestChapter: String,
         val lastReadChapter: String,
         val lastReadChapterId: String,
@@ -311,7 +321,8 @@ class LibraryBackupService(
     ) {
         fun toLibraryItem(id: String, readChapterId: String) = LibraryItem(
             id = id, title = title, description = description, coverUrl = coverUrl,
-            sourceName = sourceName.ifBlank { "Backup" }, latestChapter = latestChapter,
+            sourceName = sourceName.ifBlank { "Backup" }, sourceId = sourceId,
+            sourceMangaId = sourceMangaId, sourceUrl = sourceUrl, latestChapter = latestChapter,
             lastReadChapter = lastReadChapter, lastReadChapterId = readChapterId,
             lastReadAt = lastReadAt, isFavorite = favorite, addedAt = addedAt
         )
@@ -329,7 +340,7 @@ class LibraryBackupService(
 
     companion object {
         const val MANIFEST_ENTRY = "manifest.properties"
-        const val FORMAT_VERSION = 1
+        const val FORMAT_VERSION = 2
     }
 }
 

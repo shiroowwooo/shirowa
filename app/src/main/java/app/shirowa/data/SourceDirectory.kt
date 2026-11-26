@@ -1,11 +1,11 @@
 package app.shirowa.data
 
-/** Curated discovery directory. Web-only entries are links, not claims of scraping/API support. */
+/** Curated source directory. Native parser compatibility depends on each site template and public availability. */
 object SourceDirectory {
     val entries: List<SourceEntry> = buildList {
-        fun official(name: String, url: String) = add(SourceEntry("official-" + size, name, url, SourceCategory.OFFICIAL, SourceMode.WEB_ONLY))
-        fun community(name: String, url: String, native: Boolean = false) = add(SourceEntry(name.lowercase().replace(Regex("[^a-z0-9]+"), "-"), name, url, SourceCategory.COMMUNITY, if (native) SourceMode.NATIVE_API else SourceMode.WEB_ONLY))
-        fun group(name: String, url: String) = add(SourceEntry("group-" + size, name, url, SourceCategory.SCANLATION, SourceMode.WEB_ONLY, "Group/site listing; availability varies"))
+        fun official(name: String, url: String) = add(SourceEntry("official-" + size, name, url, SourceCategory.OFFICIAL, SourceMode.UNAVAILABLE))
+        fun community(name: String, url: String, native: Boolean = false) = add(SourceEntry(name.lowercase().replace(Regex("[^a-z0-9]+"), "-"), name, url, SourceCategory.COMMUNITY, if (native) SourceMode.NATIVE_API else SourceMode.NATIVE_PARSER))
+        fun group(name: String, url: String) = add(SourceEntry("group-" + size, name, url, SourceCategory.SCANLATION, SourceMode.NATIVE_PARSER, "Group/site listing; availability varies"))
         // Official platforms and publisher catalogs (30)
         official("WEBTOON", "https://www.webtoons.com/"); official("MANGA Plus", "https://mangaplus.shueisha.co.jp/")
         official("VIZ Manga", "https://www.viz.com/"); official("K MANGA", "https://kmanga.kodansha.com/")
