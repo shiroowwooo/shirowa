@@ -36,3 +36,11 @@
 ## Verification boundary
 - JVM policy tests, stubbed ZIP backup/restore round-trip and cleanup checks, migration tests, archive safety, shell syntax, manifest XML, and ZIP integrity are run in this environment.
 - Android Gradle compilation, real Bitmap image validation, Room transactions, SAF integration, Compose UI, device restore behavior, and physical-device tests remain unverified because Gradle, Android SDK, and ADB are unavailable.
+
+## Shirowa v1.6.4 (versionCode 19)
+- Improved generic native HTML chapter extraction with additional selectors, data-attribute fallbacks, URL normalization, and safe host checks.
+- Improved lazy-loaded page image extraction, srcset support, and script-embedded image URL fallback.
+- Added bounded HTTP retry handling for rate limits and transient server errors, plus stronger headers and referer propagation.
+- Added a clear empty-chapter state and isolated details/chapter loading failures.
+- Added JVM source parsing smoke tests.
+- Source verification remains evidence-based; no untested source is promoted automatically.

@@ -86,17 +86,39 @@ fun SourceBrowseScreen(
             var detailsStageRecorded = false
             var chaptersStageRecorded = false
             try {
-                detail = provider.details(manga)
-                val detailsOk = detail?.title?.isNotBlank() == true
-                recordStage(manga.sourceId, SourceVerificationStage.DETAILS, detailsOk,
-                    if (detailsOk) "Manga details loaded" else "Manga details were empty")
-                detailsStageRecorded = true
-                chapters = provider.chapters(manga.id)
+                detail = try {
+                    provider.details(manga).also { loaded ->
+                        val detailsOk = loaded.title.isNotBlank()
+                        recordStage(manga.sourceId, SourceVerificationStage.DETAILS, detailsOk,
+                            if (detailsOk) "Manga details loaded" else "Manga details were empty")
+                        detailsStageRecorded = true
+                    }
+                } catch (detailsFailure: Exception) {
+                    recordStage(manga.sourceId, SourceVerificationStage.DETAILS, false, detailsFailure.message)
+                    detailsStageRecorded = true
+                    message = detailsFailure.message ?: "Could not load manga details."
+                    manga
+                }
+                // Details and chapter lookup are isolated so one malformed response does not
+                // prevent the chapter panel from rendering a safe empty/error state.
+                chapters = try {
+                    provider.chapters(manga.id).filter { chapter ->
+                        chapter.id.isNotBlank() && (chapter.url ?: chapter.id).startsWith("https://", true)
+                    }.distinctBy { it.id }
+                } catch (chapterFailure: Exception) {
+                    recordStage(manga.sourceId, SourceVerificationStage.CHAPTERS, false, chapterFailure.message)
+                    chaptersStageRecorded = true
+                    message = chapterFailure.message ?: "Could not load chapters from this source."
+                    emptyList()
+                }
                 if (chapters.isNotEmpty()) {
                     recordStage(manga.sourceId, SourceVerificationStage.CHAPTERS, true, "${chapters.size} chapters parsed")
                     chaptersStageRecorded = true
+                    message = null
+                } else if (message == null) {
+                    // An empty list can be a legitimate unreleased/empty title, not a parser crash.
+                    message = "No chapters available yet."
                 }
-                if (chapters.isEmpty()) message = "No chapters were returned for this title. Try another title or report this source for a parser update."
             } catch (failure: Exception) {
                 if (!detailsStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.DETAILS, false, failure.message)
                 if (!chaptersStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.CHAPTERS, false, failure.message)
@@ -263,6 +285,14 @@ fun SourceBrowseScreen(
                 }
                 Text("Chapters (${chapters.size})", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (!busy && chapters.isEmpty()) {
+                    Text(
+                        message ?: "No chapters available yet.",
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
+                        color = BrowseMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
                 LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chapters, key = { it.id }) { chapter ->
                         val sourceCanAttemptRead = allEntries.firstOrNull { it.id == manga.sourceId }?.canAttemptReading == true

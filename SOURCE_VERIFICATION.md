@@ -45,3 +45,14 @@ gradle :app:assembleDebug
 ```
 
 Manually verify a safe MangaDex search result, details, chapter list, image download, reader open, reading progress, and library persistence. Do not mark a source verified by editing a status flag manually.
+
+## v1.6.4 chapter-fetch resilience update
+
+- Generic HTML parsing now tries additional search, chapter-list, and reader-image selectors, including lazy-loaded image attributes and script-embedded image URLs.
+- Chapter links are normalized against the manga URL, restricted to HTTPS and the source host (including its subdomains), deduplicated, and sorted safely.
+- HTTP fetching uses bounded timeouts, browser-like request headers, referer propagation, connection retry, and bounded handling for HTTP 429/5xx responses with `Retry-After` support.
+- An empty chapter response is represented as an empty list; Browse displays `No chapters available yet.` instead of treating an empty list as a parser exception.
+- Details and chapter loading are isolated so a details failure does not automatically prevent chapter lookup; malformed chapter entries are filtered before rendering.
+- Added JVM smoke checks for HTTPS URL normalization, chapter-number parsing, srcset selection, and chapter-label detection.
+
+**Verification boundary:** a shared parser improves compatibility but does not prove that every listed host uses the same template. No source is automatically promoted by this update. Each source still needs a real endpoint/search/details/chapter/page/image/native-reader pass. Official/catalog-only sources remain unavailable for chapter reading unless a documented, permitted reader integration exists. Generic sources without a reliable safe-content classification remain blocked from opening chapters.

@@ -32,6 +32,8 @@ kotlinc \
   "$ROOT/app/src/main/java/app/shirowa/reader/ReaderProgress.kt" \
   "$ROOT/app/src/main/java/app/shirowa/data/SourceProvider.kt" \
   "$ROOT/app/src/main/java/app/shirowa/data/SourceDirectory.kt" \
+  "$ROOT/app/src/main/java/app/shirowa/data/SourceParsing.kt" \
+  "$ROOT/scripts/tests/SourceParsingSmoke.kt" \
   "$ROOT/scripts/tests/SourceVerificationPolicySmoke.kt" \
   "$ROOT/scripts/tests/ArchiveEntrySafetySmoke.kt" \
   "$ROOT/scripts/tests/ArchiveImportPolicySmoke.kt" \
@@ -62,6 +64,7 @@ kotlin -classpath "$CLASSES" app.shirowa.reader.TallImageTilePlanSmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.reader.WebpAnimationPolicySmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.reader.ReaderProgressSmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.data.SourceVerificationPolicySmokeKt
+kotlin -classpath "$CLASSES" app.shirowa.data.SourceParsingSmokeKt
 
 bash "$ROOT/scripts/test-library-backup.sh"
 bash "$ROOT/scripts/test-room-source.sh"
