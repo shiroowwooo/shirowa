@@ -17,7 +17,8 @@ class MangaDexProvider : SourceProvider {
     override suspend fun search(query: String): List<SourceTitle> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "Enter a title to search." }
         val q = URLEncoder.encode(query.trim(), "UTF-8")
-        val json = getJson("$api/manga?title=$q&limit=30&includes[]=cover_art&order[relevance]=desc")
+        // MangaDex content-rating filter is explicit: never query mature/erotica/pornographic titles.
+        val json = getJson("$api/manga?title=$q&limit=30&contentRating[]=safe&includes[]=cover_art&order[relevance]=desc")
         val data = json.optJSONArray("data") ?: return@withContext emptyList()
         buildList {
             for (i in 0 until data.length()) {
@@ -46,20 +47,73 @@ class MangaDexProvider : SourceProvider {
         }
     }
 
+
+    override suspend fun details(manga: MangaItem): MangaItem = withContext(Dispatchers.IO) {
+        val titleId = manga.id
+        require(titleId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex title ID." }
+        val json = getJson("$api/manga/$titleId?includes[]=cover_art&includes[]=author&includes[]=artist")
+        val item = json.optJSONObject("data") ?: error("MangaDex returned no manga details.")
+        val attrs = item.optJSONObject("attributes") ?: error("MangaDex returned incomplete manga details.")
+        val contentRating = attrs.optString("contentRating")
+        require(contentRating.equals("safe", ignoreCase = true)) {
+            "This title is not marked safe by MangaDex and cannot be opened in Shirowa's reader."
+        }
+        val titles = attrs.optJSONObject("title")
+        val title = titles?.optString("en")?.takeIf { it.isNotBlank() }
+            ?: titles?.keys()?.asSequence()?.mapNotNull { titles.optString(it).takeIf(String::isNotBlank) }?.firstOrNull()
+            ?: manga.title
+        val descriptionObject = attrs.optJSONObject("description")
+        val description = descriptionObject?.optString("en")?.takeIf { it.isNotBlank() } ?: manga.description
+        val relationships = item.optJSONArray("relationships")
+        val authors = mutableListOf<String>()
+        var coverFile: String? = null
+        if (relationships != null) for (index in 0 until relationships.length()) {
+            val relation = relationships.optJSONObject(index) ?: continue
+            when (relation.optString("type")) {
+                "author", "artist" -> relation.optJSONObject("attributes")?.optString("name")
+                    ?.takeIf { it.isNotBlank() }?.let(authors::add)
+                "cover_art" -> coverFile = relation.optJSONObject("attributes")?.optString("fileName")
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }
+        manga.copy(
+            title = title,
+            description = description,
+            coverUrl = coverFile?.let { "$coverBase/$titleId/$it.512.jpg" } ?: manga.coverUrl,
+            status = attrs.optString("status").takeIf { it.isNotBlank() } ?: manga.status,
+            authors = authors.distinct()
+        )
+    }
+
     override suspend fun chapters(titleId: String): List<SourceChapter> = withContext(Dispatchers.IO) {
         require(titleId.matches(Regex("[0-9a-fA-F-]{36}"))) { "Invalid MangaDex title ID." }
-        val json = getJson("$api/manga/$titleId/feed?limit=500&translatedLanguage[]=en&order[chapter]=asc&includes[]=scanlation_group")
-        val data = json.optJSONArray("data") ?: return@withContext emptyList()
-        buildList {
+        val all = mutableListOf<SourceChapter>()
+        var offset = 0
+        var total = Int.MAX_VALUE
+        val pageSize = 500
+        // Bound pagination so malformed totals or API changes cannot create an unbounded request loop.
+        while (offset < total && offset < 5_000) {
+            val json = getJson("$api/manga/$titleId/feed?limit=$pageSize&offset=$offset&translatedLanguage[]=en&order[chapter]=asc&includes[]=scanlation_group")
+            val data = json.optJSONArray("data") ?: break
+            total = json.optInt("total", offset + data.length()).coerceAtLeast(offset + data.length())
             for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
                 val attrs = item.optJSONObject("attributes") ?: continue
-                val number = attrs.optString("chapter").toFloatOrNull()
-                val name = attrs.optString("title").takeIf { it.isNotBlank() } ?: number?.let { "Chapter $it" } ?: "Chapter"
                 val chapterId = item.optString("id").takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) } ?: continue
-                add(ChapterItem(chapterId, name, number, attrs.optString("translatedLanguage").takeIf { it.isNotBlank() }, attrs.optInt("pages").takeIf { it > 0 }, "https://mangadex.org/chapter/$chapterId"))
+                val number = attrs.optString("chapter").toFloatOrNull()
+                val name = attrs.optString("title").takeIf { it.isNotBlank() }
+                    ?: number?.let { "Chapter $it" } ?: "Chapter"
+                all += ChapterItem(
+                    chapterId, name, number,
+                    attrs.optString("translatedLanguage").takeIf { it.isNotBlank() },
+                    attrs.optInt("pages").takeIf { it > 0 },
+                    "https://mangadex.org/chapter/$chapterId"
+                )
             }
+            if (data.length() < pageSize) break
+            offset += data.length()
         }
+        all.distinctBy { it.id }
     }
 
     /** Returns provider page URLs. These can be browsed only where source terms permit; caller must not bypass access controls. */
@@ -71,12 +125,17 @@ class MangaDexProvider : SourceProvider {
         val hash = chapter.optString("hash")
         val files = chapter.optJSONArray("data") ?: error("MangaDex returned no page list.")
         require(base.startsWith("https://") && hash.isNotBlank() && files.length() > 0) { "Invalid or empty MangaDex page response." }
-        buildList { for (i in 0 until files.length()) {
+        val pages = buildList { for (i in 0 until files.length()) {
             val file = files.optString(i)
             if (file.isNotBlank() && !file.contains("..") && !file.contains('/') && !file.contains(92.toChar())) {
-                add(PageItem("$base/data/$hash/$file", i, "https://mangadex.org/"))
+                val url = "$base/data/$hash/$file"
+                if (runCatching { URL(url).protocol == "https" && URL(url).host.isNotBlank() }.getOrDefault(false)) {
+                    add(PageItem(url, i, "https://mangadex.org/"))
+                }
             }
         } }
+        require(pages.isNotEmpty()) { "MangaDex returned no valid page image URLs." }
+        pages
     }
 
     private fun getJson(address: String): JSONObject {

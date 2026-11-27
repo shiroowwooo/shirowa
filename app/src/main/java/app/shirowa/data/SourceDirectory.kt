@@ -6,7 +6,8 @@ object SourceDirectory {
     )
     private val experimentalCapabilities = setOf(
         SourceCapability.SEARCH, SourceCapability.CATALOG, SourceCapability.MANGA_DETAILS,
-        SourceCapability.CHAPTER_LIST, SourceCapability.CHAPTER_PAGES
+        SourceCapability.CHAPTER_LIST, SourceCapability.CHAPTER_PAGES,
+        SourceCapability.READING, SourceCapability.UNIFIED_CHAPTER_SEARCH
     )
     private val mangaDexCapabilities = experimentalCapabilities + setOf(
         SourceCapability.READING, SourceCapability.UNIFIED_CHAPTER_SEARCH
@@ -23,8 +24,10 @@ object SourceDirectory {
                 "MangaDex" -> add(SourceEntry(
                     "mangadex", name, url, SourceCategory.COMMUNITY, SourceMode.NATIVE_API,
                     status = SourceImplementationStatus.DEDICATED_API,
+                    note = "Dedicated public API adapter; native chapter reading is verified after an in-app end-to-end test.",
                     capabilities = mangaDexCapabilities,
-                    readingVerified = false
+                    readingVerified = false,
+                    safeContentAccess = true
                 ))
                 "MyAnimeList Manga", "Kitsu", "AniList Manga", "MangaUpdates",
                 "Anime-Planet", "Novel Updates" -> add(SourceEntry(
@@ -85,13 +88,13 @@ object SourceDirectory {
         community("MangaFreak", "https://mangafreak.me/"); community("MangaStream", "https://mangastream.moe/")
         community("MangaHub", "https://mangahub.io/"); community("MangaTX", "https://mangatx.com/")
         community("MangaGo", "https://www.mangago.me/"); community("MangaOni", "https://mangaoni.com/")
-        community("Manga18", "https://manga18.club/"); community("MangaGeko", "https://mangageko.com/")
+        community("MangaGeko", "https://mangageko.com/")
         community("MangaPill", "https://mangapill.com/"); community("MangaZip", "https://mangazip.org/")
         community("MangaDex Forums", "https://forums.mangadex.org/"); community("MangaCola", "https://mangacola.com/")
         community("MangaHihi", "https://mangahihi.com/")
 
         // Group and scanlation directory entries remain experimental until individually validated.
-        group("Asura Scans", "https://asuracomic.net/"); group("Reaper Scans", "https://reaperscans.com/")
+        group("Asura Scans", "https://asurascans.com/"); group("Reaper Scans", "https://reaperscans.com/")
         group("Flame Comics", "https://flamecomics.com/"); group("Luminous Scans", "https://luminousscans.com/")
         group("Void Scans", "https://void-scans.com/"); group("Reset Scans", "https://reset-scans.com/")
         group("Leviatan Scans", "https://leviatanscans.com/"); group("Alpha Scans", "https://alphascans.org/")

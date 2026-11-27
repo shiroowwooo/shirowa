@@ -39,7 +39,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
             try {
                 val doc = getDocument(address)
                 val cards = doc.select(
-                    ".c-tabs-item__content, .page-item-detail, .manga, .list-truyen-item-wrap, .story_item, .bs, .utao, .item"
+                    ".c-tabs-item__content, .page-item-detail, .manga, .manga-card, .manga-item, .series-card, .list-truyen-item-wrap, .story_item, .bs, .bsx, .utao, .unit, .post-item, .item-thumb, .item"
                 )
                 val parsed = cards.mapNotNull { card -> parseCard(card) }.distinctBy { it.id }
                 if (parsed.isNotEmpty()) return@withContext parsed.take(60)
@@ -65,7 +65,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
     override suspend fun chapters(titleId: String): List<ChapterItem> = withContext(Dispatchers.IO) {
         val doc = getDocument(titleId)
         val links = doc.select(
-            ".wp-manga-chapter a, .chapter-list a, #chapterlist a, .listing-chapters_wrap a, .eplister a, .chapters a"
+            ".wp-manga-chapter a, li.wp-manga-chapter a, .chapter-list a, #chapterlist a, .listing-chapters_wrap a, .eplister a, .chapters a, .chapter-item a, .chapter-link, .wp-manga-chapter a[href]"
         )
         links.mapNotNull { link ->
             val href = absolute(link.attr("href"), titleId) ?: return@mapNotNull null
@@ -79,11 +79,15 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
     override suspend fun pages(chapterId: String): List<PageItem> = withContext(Dispatchers.IO) {
         val doc = getDocument(chapterId)
         val images = doc.select(
-            ".reading-content img, #readerarea img, .container-chapter-reader img, .vung-doc img, .chapter-content img, .reader-area img"
+            ".reading-content img, #readerarea img, .container-chapter-reader img, .vung-doc img, .chapter-content img, .reader-area img, .chapter-images img, .page-break img, .reader img"
         )
         val urls = images.mapNotNull { image ->
-            val raw = listOf("data-src", "data-lazy-src", "data-original", "data-cfsrc", "src")
-                .asSequence().map { image.attr(it).trim() }.firstOrNull { it.isNotBlank() && !it.startsWith("data:") }
+            val raw = listOf("data-src", "data-lazy-src", "data-original", "data-cfsrc", "data-url", "src")
+                .asSequence().map { image.attr(it).trim() }
+                .firstOrNull { it.isNotBlank() && !it.startsWith("data:") }
+                ?: listOf("data-srcset", "data-lazy-srcset", "srcset").asSequence()
+                    .map { image.attr(it).substringBefore(',').trim().substringBefore(' ').trim() }
+                    .firstOrNull { it.isNotBlank() && !it.startsWith("data:") }
                 ?: return@mapNotNull null
             absolute(raw, chapterId)?.takeIf { it.startsWith("https://") && !it.contains("placeholder", true) }
         }.distinct()
@@ -92,7 +96,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
     }
 
     private fun parseCard(card: Element): MangaItem? {
-        val anchor = card.selectFirst(".post-title a, .manga-name a, .series-title a, h3 a, h4 a, a[href]") ?: return null
+        val anchor = card.selectFirst(".post-title a, .manga-name a, .series-title a, .manga-title a, .bsx a, .item-title a, h3 a, h4 a, a[href]") ?: return null
         val url = absolute(anchor.attr("href"), root) ?: return null
         if (!url.startsWith("https://")) return null
         val title = anchor.text().trim().ifBlank { anchor.attr("title").trim() }
@@ -116,7 +120,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
             require(response.request.url.isHttps) { "${entry.name} redirected to a non-HTTPS page." }
             val body = response.body?.string().orEmpty()
             require(body.isNotBlank()) { "${entry.name} returned an empty page." }
-            return Jsoup.parse(body, address)
+            return Jsoup.parse(body, response.request.url.toString())
         }
     }
 
@@ -125,7 +129,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
 
     private fun firstImage(node: Element, base: String, vararg selectors: String): String? = selectors.asSequence()
         .mapNotNull { selector -> node.selectFirst(selector)?.let { image ->
-            listOf("data-src", "data-lazy-src", "data-original", "src").asSequence()
+            listOf("data-src", "data-lazy-src", "data-original", "data-cfsrc", "data-url", "src").asSequence()
                 .map { image.attr(it).trim() }.firstOrNull(String::isNotBlank)?.let { absolute(it, base) }
         } }.firstOrNull { it?.startsWith("https://") == true }
 

@@ -41,7 +41,10 @@ fun SourceBrowseScreen(
     val settings = remember { SourceSettings(context) }
     val directory = remember { SourceDirectory.entries }
     val custom = remember { mutableStateListOf<SourceEntry>().apply { addAll(settings.customSources()) } }
-    val allEntries = directory + custom
+    var verificationRevision by remember { mutableIntStateOf(0) }
+    val allEntries = remember(custom.size, verificationRevision) {
+        (directory + custom).map(settings::applyVerification)
+    }
     val providers = remember(allEntries) { SourceProviderRegistry.providers(allEntries) }
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -57,6 +60,11 @@ fun SourceBrowseScreen(
     var results by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+
+    fun recordStage(sourceId: String, stage: SourceVerificationStage, passed: Boolean, note: String? = null) {
+        settings.recordVerificationStage(sourceId, stage, passed, note)
+        verificationRevision++
+    }
 
     fun returnToSearch() {
         selectedManga = null
@@ -75,11 +83,23 @@ fun SourceBrowseScreen(
         scope.launch {
             busy = true
             message = null
+            var detailsStageRecorded = false
+            var chaptersStageRecorded = false
             try {
                 detail = provider.details(manga)
+                val detailsOk = detail?.title?.isNotBlank() == true
+                recordStage(manga.sourceId, SourceVerificationStage.DETAILS, detailsOk,
+                    if (detailsOk) "Manga details loaded" else "Manga details were empty")
+                detailsStageRecorded = true
                 chapters = provider.chapters(manga.id)
-                if (chapters.isEmpty()) message = "No chapters were returned by this source."
+                if (chapters.isNotEmpty()) {
+                    recordStage(manga.sourceId, SourceVerificationStage.CHAPTERS, true, "${chapters.size} chapters parsed")
+                    chaptersStageRecorded = true
+                }
+                if (chapters.isEmpty()) message = "No chapters were returned for this title. Try another title or report this source for a parser update."
             } catch (failure: Exception) {
+                if (!detailsStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.DETAILS, false, failure.message)
+                if (!chaptersStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.CHAPTERS, false, failure.message)
                 message = failure.message ?: "Could not load manga details."
             } finally { busy = false }
         }
@@ -99,7 +119,20 @@ fun SourceBrowseScreen(
             results = emptyList()
             try {
                 val batches = active.chunked(4).flatMap { group ->
-                    group.map { provider -> async { runCatching { provider.search(query) }.getOrElse { emptyList() } } }.awaitAll()
+                    group.map { provider -> async {
+                        try {
+                            val found = provider.search(query)
+                            recordStage(provider.id, SourceVerificationStage.ENDPOINT, true, "Search endpoint responded")
+                            if (found.isNotEmpty()) {
+                                recordStage(provider.id, SourceVerificationStage.SEARCH, true, "${found.size} search results parsed")
+                            }
+                            found
+                        } catch (failure: Exception) {
+                            recordStage(provider.id, SourceVerificationStage.ENDPOINT, false, failure.message)
+                            recordStage(provider.id, SourceVerificationStage.SEARCH, false, failure.message)
+                            emptyList()
+                        }
+                    } }.awaitAll()
                 }
                 results = batches.flatten().distinctBy { it.sourceId + ":" + it.id }
                     .sortedBy { it.title.lowercase(Locale.ROOT) }
@@ -140,8 +173,8 @@ fun SourceBrowseScreen(
 
     fun readChapter(manga: MangaItem, chapter: ChapterItem) {
         val sourceEntry = allEntries.firstOrNull { it.id == manga.sourceId }
-        if (sourceEntry?.canReadChapters != true) {
-            message = "Chapter reading is disabled for this source until its chapter and page support is verified."
+        if (sourceEntry?.canAttemptReading != true) {
+            message = "This source does not have a native chapter/page adapter available."
             return
         }
         val provider = providers.firstOrNull { it.id == manga.sourceId } ?: run {
@@ -151,10 +184,16 @@ fun SourceBrowseScreen(
         scope.launch {
             busy = true
             message = "Loading chapter pages…"
+            var pagesStageRecorded = false
+            var imageFetchStageRecorded = false
+            var nativeReaderStageRecorded = false
             try {
                 val pageItems = provider.pages(chapter.id)
-                val safePages = pageItems.filter { it.url.startsWith("https://", ignoreCase = true) && it.url.isNotBlank() }
-                require(safePages.isNotEmpty()) { "This chapter has no valid HTTPS reader pages." }
+                val safePages = pageItems.filter { it.url.isNotBlank() && it.url.startsWith("https://", ignoreCase = true) }
+                recordStage(manga.sourceId, SourceVerificationStage.PAGES, safePages.isNotEmpty(),
+                    if (safePages.isNotEmpty()) "${safePages.size} HTTPS page URLs parsed" else "No valid HTTPS page URLs")
+                pagesStageRecorded = true
+                require(safePages.isNotEmpty()) { "This chapter has no valid HTTPS reader pages. The source may use a different reader template." }
                 val libraryItem = persistManga(manga)
                 val localChapterId = stableId("chapter", manga.sourceId, chapter.id).take(72)
                 val files = OfflinePageDownloader(context.filesDir).downloadChapter(
@@ -162,6 +201,9 @@ fun SourceBrowseScreen(
                     safePages.map { it.url },
                     referer = chapter.url ?: manga.sourceUrl
                 )
+                recordStage(manga.sourceId, SourceVerificationStage.IMAGE_FETCH, files.isNotEmpty(),
+                    if (files.isNotEmpty()) "${files.size} page images downloaded" else "No page images downloaded")
+                imageFetchStageRecorded = true
                 require(files.isNotEmpty()) { "No chapter pages could be downloaded. The source may block image requests or use an unsupported page host." }
                 val previousChapter = repository.getChapters(libraryItem.id).firstOrNull { it.id == localChapterId }
                 val chapterRow = ChapterEntity(
@@ -175,7 +217,12 @@ fun SourceBrowseScreen(
                 repository.addChapterToManga(chapterRow)
                 message = null
                 onReadChapter(libraryItem, localChapterId)
+                recordStage(manga.sourceId, SourceVerificationStage.NATIVE_READER, true, "Chapter handed to the native reader")
+                nativeReaderStageRecorded = true
             } catch (failure: Exception) {
+                if (!pagesStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.PAGES, false, failure.message)
+                if (!imageFetchStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.IMAGE_FETCH, false, failure.message)
+                if (!nativeReaderStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.NATIVE_READER, false, failure.message)
                 message = failure.message ?: "Could not open this chapter."
             } finally { busy = false }
         }
@@ -209,20 +256,27 @@ fun SourceBrowseScreen(
                 }
                 if (manga.genres.isNotEmpty()) Text(manga.genres.joinToString(" · "), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
                 if (manga.description.isNotBlank()) Text(manga.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseMuted, maxLines = 6)
+                val detailSource = allEntries.firstOrNull { it.id == manga.sourceId }
+                if (detailSource?.canAttemptReading == true && !detailSource.canReadChapters) {
+                    Text("Experimental native reader: this source has not passed all verification stages yet. Opening a chapter will test it safely; failures will be reported here.",
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Color(0xFFE0B66D), style = MaterialTheme.typography.bodySmall)
+                }
                 Text("Chapters (${chapters.size})", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chapters, key = { it.id }) { chapter ->
+                        val sourceCanAttemptRead = allEntries.firstOrNull { it.id == manga.sourceId }?.canAttemptReading == true
                         val sourceCanRead = allEntries.firstOrNull { it.id == manga.sourceId }?.canReadChapters == true
-                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp)).clickable(enabled = !busy && sourceCanRead) {
+                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp)).clickable(enabled = !busy && sourceCanAttemptRead) {
                             readChapter(manga, chapter)
                         }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(chapter.name, fontWeight = FontWeight.Medium)
                                 chapter.language?.takeIf { it.isNotBlank() }?.let { Text(it, color = BrowseMuted, style = MaterialTheme.typography.labelSmall) }
                             }
-                            if (sourceCanRead) Icon(Icons.Default.PlayArrow, "Read chapter", tint = BrowseAccent)
-                            else Icon(Icons.Default.Lock, "Reading not verified", tint = BrowseMuted)
+                            if (sourceCanRead) Icon(Icons.Default.PlayArrow, "Verified reader", tint = BrowseAccent)
+                            else if (sourceCanAttemptRead) Icon(Icons.Default.PlayArrow, "Try experimental reader", tint = Color(0xFFE0B66D))
+                            else Icon(Icons.Default.Lock, "No reader adapter", tint = BrowseMuted)
                         }
                     }
                 }
@@ -258,7 +312,7 @@ fun SourceBrowseScreen(
                             else -> entry.category == SourceCategory.SCANLATION
                         }
                         val capabilityMatches = when (capabilityFilter) {
-                            "Reading" -> entry.canReadChapters
+                            "Reading" -> entry.canAttemptReading
                             "Catalog" -> entry.status == SourceImplementationStatus.CATALOG_ONLY
                             "Experimental" -> entry.status == SourceImplementationStatus.PARSER_UNVERIFIED
                             "API" -> entry.status == SourceImplementationStatus.DEDICATED_API
@@ -289,7 +343,7 @@ fun SourceBrowseScreen(
                                             SourceCapability.MANGA_DETAILS -> "Details"
                                             SourceCapability.CHAPTER_LIST -> "Chapters"
                                             SourceCapability.CHAPTER_PAGES -> "Page URLs"
-                                            SourceCapability.READING -> if (entry.canReadChapters) "Reading" else "Reading locked"
+                                            SourceCapability.READING -> if (entry.canReadChapters) "Verified reading" else if (entry.canAttemptReading) "Experimental reading" else "Reading unavailable"
                                             SourceCapability.UNIFIED_CHAPTER_SEARCH -> if (entry.canUseUnifiedChapterSearch) "Unified search" else "Unified search locked"
                                         }
                                     }
@@ -307,6 +361,13 @@ fun SourceBrowseScreen(
                                     }
                                     if (entry.note.isNotBlank()) Text(entry.note, color = BrowseMuted, maxLines = 2,
                                         style = MaterialTheme.typography.labelSmall)
+                                    entry.lastCheckedAt?.let { checked ->
+                                        Text("Last checked: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(checked))}",
+                                            color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    entry.verificationNote?.takeIf { it.isNotBlank() }?.let { note ->
+                                        Text(note, color = BrowseMuted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                                 if (providerAvailable && entry.canSearch) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {

@@ -1,3 +1,21 @@
+# Shirowa v1.6.3
+
+## Native source verification and guarded reading
+- Added persisted per-source verification stages for endpoint, search, details, chapter list, page extraction, image download, and native-reader handoff.
+- Sources are promoted only after every stage passes through real in-app use; failures remain visible with a last-checked timestamp and latest note.
+- Added guarded experimental reading only for adapters that enforce a safe-content filter. MangaDex searches explicitly request the `safe` content rating; generic HTML sources remain catalog/search-only until a safe filter and source-specific reader behavior can be confirmed.
+- Added MangaDex title-details parsing and bounded chapter-feed pagination, plus stricter page URL validation.
+- Expanded generic HTML card, chapter, lazy-image and `srcset` selector fallbacks without claiming individual host compatibility.
+- Updated the Asura Scans directory URL to its current public domain; it remains unverified until its redesigned site is tested in-app.
+- Preserved existing library persistence and native reader handoff. Removed unsupported promotion based only on parser presence.
+- Added source verification policy smoke tests and `SOURCE_VERIFICATION.md`.
+
+## Verification boundary
+- JVM source-capability and verification-policy smoke tests pass.
+- Full Android Gradle compilation and on-device source/page-image testing have not been run in this environment. No source is pre-marked as end-to-end verified.
+
+---
+
 # Shirowa v1.5.0
 
 ## Backup/export and settings polish

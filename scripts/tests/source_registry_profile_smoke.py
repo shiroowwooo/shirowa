@@ -15,15 +15,17 @@ assert "readingVerified &&" in provider
 assert "SourceCapability.UNIFIED_CHAPTER_SEARCH in capabilities" in provider
 assert "SourceCapability.CHAPTER_PAGES in capabilities" in provider
 assert len(re.findall(r'\bofficial\(', directory)) - 1 == 30
-assert directory.count('community("') == 35
+assert directory.count('community("') == 34
 assert directory.count('group("') == 35
 assert 'SourceImplementationStatus.CATALOG_ONLY' in directory
 assert '"MyAnimeList Manga", "Kitsu"' in directory
 assert 'readingVerified = false' in directory
 assert 'it.mode == SourceMode.NATIVE_PARSER && it.canSearch' in registry
 assert 'entry.canReadChapters' in browse
+assert 'entry.canAttemptReading' in browse
 assert 'entry.statusLabel' in browse
 assert 'capabilityFilter' in browse
 assert 'safePages.isNotEmpty()' in browse
+assert 'SourceVerificationStage.NATIVE_READER' in browse
 assert 'files.isNotEmpty()' in browse
 print("Source registry capability profile smoke checks passed.")

@@ -30,6 +30,9 @@ kotlinc \
   "$ROOT/app/src/main/java/app/shirowa/reader/TallImageTilePlan.kt" \
   "$ROOT/app/src/main/java/app/shirowa/reader/WebpAnimationPolicy.kt" \
   "$ROOT/app/src/main/java/app/shirowa/reader/ReaderProgress.kt" \
+  "$ROOT/app/src/main/java/app/shirowa/data/SourceProvider.kt" \
+  "$ROOT/app/src/main/java/app/shirowa/data/SourceDirectory.kt" \
+  "$ROOT/scripts/tests/SourceVerificationPolicySmoke.kt" \
   "$ROOT/scripts/tests/ArchiveEntrySafetySmoke.kt" \
   "$ROOT/scripts/tests/ArchiveImportPolicySmoke.kt" \
   "$ROOT/scripts/tests/ZipPageExtractorSmoke.kt" \
@@ -58,8 +61,9 @@ kotlin -classpath "$CLASSES" app.shirowa.reader.ReaderImagePolicySmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.reader.TallImageTilePlanSmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.reader.WebpAnimationPolicySmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.reader.ReaderProgressSmokeKt
+kotlin -classpath "$CLASSES" app.shirowa.data.SourceVerificationPolicySmokeKt
 
 bash "$ROOT/scripts/test-library-backup.sh"
 bash "$ROOT/scripts/test-room-source.sh"
 python3 "$ROOT/scripts/tests/migration_5_6_smoke.py"
-\npython3 "$ROOT/scripts/tests/source_registry_profile_smoke.py"\n
+python3 "$ROOT/scripts/tests/source_registry_profile_smoke.py"

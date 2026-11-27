@@ -74,11 +74,18 @@ data class SourceEntry(
         )
         SourceMode.UNAVAILABLE -> emptySet()
     },
-    /** True only after source-specific chapter/page behavior has been verified. */
-    val readingVerified: Boolean = false
+    /** True only after a successful end-to-end chapter-to-native-reader check. */
+    val readingVerified: Boolean = false,
+    /** Reading is only offered when the adapter enforces a safe-content filter. */
+    val safeContentAccess: Boolean = false,
+    val lastCheckedAt: Long? = null,
+    val verificationNote: String? = null
 ) {
     val canSearch: Boolean get() = SourceCapability.SEARCH in capabilities
-    val canReadChapters: Boolean get() = readingVerified &&
+    /** Allows an explicit, guarded trial of an implemented parser without claiming it is verified. */
+    val canAttemptReading: Boolean get() = safeContentAccess && mode != SourceMode.UNAVAILABLE &&
+        SourceCapability.CHAPTER_LIST in capabilities && SourceCapability.CHAPTER_PAGES in capabilities
+    val canReadChapters: Boolean get() = safeContentAccess && readingVerified &&
         SourceCapability.CHAPTER_LIST in capabilities &&
         SourceCapability.CHAPTER_PAGES in capabilities &&
         SourceCapability.READING in capabilities
@@ -86,7 +93,7 @@ data class SourceEntry(
         SourceCapability.UNIFIED_CHAPTER_SEARCH in capabilities
 
     val statusLabel: String get() = when (status) {
-        SourceImplementationStatus.DEDICATED_API -> "Dedicated API integration"
+        SourceImplementationStatus.DEDICATED_API -> if (readingVerified) "Dedicated API · reading verified" else "Dedicated API integration · reader test pending"
         SourceImplementationStatus.TESTED_NATIVE_PARSER -> "Tested native parser"
         SourceImplementationStatus.PARSER_UNVERIFIED -> "Parser implemented · compatibility not verified"
         SourceImplementationStatus.CATALOG_ONLY -> "Catalog information · no chapter reader"
@@ -100,4 +107,25 @@ object SourceCapabilityPolicy {
     fun readable(entries: List<SourceEntry>): List<SourceEntry> = entries.filter { it.canReadChapters }
     fun unifiedChapterSearch(entries: List<SourceEntry>): List<SourceEntry> =
         entries.filter { it.canUseUnifiedChapterSearch }
+}
+
+
+/** Stages recorded from real in-app operations; all are required before promotion. */
+enum class SourceVerificationStage {
+    ENDPOINT, SEARCH, DETAILS, CHAPTERS, PAGES, IMAGE_FETCH, NATIVE_READER
+}
+
+data class SourceVerificationSnapshot(
+    val passedStages: Set<SourceVerificationStage> = emptySet(),
+    val lastCheckedAt: Long? = null,
+    val note: String? = null
+) {
+    val isReadingVerified: Boolean get() = SourceVerificationStage.entries.all { it in passedStages }
+}
+
+object SourceVerificationPolicy {
+    fun isVerified(snapshot: SourceVerificationSnapshot): Boolean = snapshot.isReadingVerified
+    fun canAttempt(entry: SourceEntry): Boolean = entry.canAttemptReading
+    fun canPromote(entry: SourceEntry, snapshot: SourceVerificationSnapshot): Boolean =
+        entry.safeContentAccess && SourceVerificationStage.entries.all { it in snapshot.passedStages }
 }

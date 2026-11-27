@@ -137,3 +137,7 @@ The download worker prunes abandoned temporary response files (`.part`) older th
 - Shell scripts: syntax checked with `bash -n`.
 - Android manifest XML and project ZIP: checked before delivery.
 - Full Android Gradle build, actual CBZ/CBR archive extraction and image decoding, Room migration on device, actual Android BitmapRegionDecoder page decoding, animated GIF playback, Coil cache behavior, Compose tile visibility/recycling, reader error/retry UI, WorkManager pause/resume, notifications, live network downloads, and physical-device tests: not run in this environment because no Gradle executable, Android SDK, or ADB is installed.
+
+## Source verification (v1.6.3)
+
+See [SOURCE_VERIFICATION.md](SOURCE_VERIFICATION.md) for the evidence-based source audit workflow. Source status is promoted only after successful in-app endpoint, search, details, chapter, page, image-fetch, and native-reader checks. Generic HTML adapters remain unverified until individually validated.
