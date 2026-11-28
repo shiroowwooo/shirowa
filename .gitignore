@@ -11,3 +11,6 @@ keystore.properties
 .ai-memory/
 __pycache__/
 *.pyc
+*.log
+*-source.zip
+shirowa-android-*.zip
