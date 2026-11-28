@@ -142,6 +142,14 @@ The download worker prunes abandoned temporary response files (`.part`) older th
 
 See [SOURCE_VERIFICATION.md](SOURCE_VERIFICATION.md) for the evidence-based source audit workflow. Source status is promoted only after successful in-app endpoint, search, details, chapter, page, image-fetch, and native-reader checks. Generic HTML adapters remain unverified until individually validated.
 
+## In-app chapter reading
+
+Every source that returns an HTTPS chapter URL can now be read inside Shirowa:
+
+- Safe, dedicated adapters (MangaDex and Asura Scans' public JSON API) try native page extraction and the built-in image reader first.
+- If native extraction is unavailable, unverified, blocked, or gated, the chapter automatically opens in a hardened embedded WebView restricted to that source's host. No external browser is launched.
+- Image downloads use per-page referers and browser-like headers. Official/catalog-only entries without a chapter adapter still remain unavailable.
+
 ## Workspace Memory (standalone developer tooling)
 
 Shirowa is an Android manga reader; it has no AI agent loop or tool-calling runtime. The Workspace Memory system below is therefore a **standalone local-first tool** that gives MCP-capable external clients (Claude Desktop, Cursor, IDE agents) a shared project brain. It does not modify the Android app, its dependencies, or its version code, and it does not inject prompts into an in-app agent (none exists).

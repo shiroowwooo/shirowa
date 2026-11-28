@@ -51,6 +51,8 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import app.shirowa.data.*
 import app.shirowa.ui.SourceBrowseScreen
+import app.shirowa.ui.SourceWebViewScreen
+import app.shirowa.ui.WebReaderTarget
 import app.shirowa.downloads.DownloadCheckpoint
 import app.shirowa.downloads.OfflineDownloadScheduler
 import app.shirowa.importer.ArchiveImporter
@@ -105,6 +107,7 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
     var downloadTarget by remember { mutableStateOf<LibraryItem?>(null) }
     var chapterImportTarget by remember { mutableStateOf<LibraryItem?>(null) }
     var requestedChapterId by remember { mutableStateOf<String?>(null) }
+    var webReader by remember { mutableStateOf<WebReaderTarget?>(null) }
     val library by repository.library().collectAsState(initial = emptyList())
     val history by repository.history().collectAsState(initial = emptyList())
     val downloads by repository.downloads().collectAsState(initial = emptyList())
@@ -184,6 +187,10 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
     )) {
         Surface(Modifier.fillMaxSize(), color = Ink) {
             when {
+                webReader != null -> SourceWebViewScreen(
+                    target = webReader!!,
+                    onBack = { webReader = null }
+                )
                 reading && selected != null -> ReaderScreen(
                     item = selected!!, initialChapterId = requestedChapterId,
                     repository = repository, preferences = preferences,
@@ -255,7 +262,8 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                                 selected = item
                                 requestedChapterId = chapterId
                                 reading = true
-                            }
+                            },
+                            onOpenWebChapter = { target -> webReader = target }
                         )
                         "History" -> HistoryScreen(history, Modifier.padding(padding), onSelect = { selected = it })
                         "Downloads" -> DownloadsScreen(

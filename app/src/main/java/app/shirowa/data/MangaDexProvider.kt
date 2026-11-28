@@ -93,7 +93,7 @@ class MangaDexProvider : SourceProvider {
         val pageSize = 500
         // Bound pagination so malformed totals or API changes cannot create an unbounded request loop.
         while (offset < total && offset < 5_000) {
-            val json = getJson("$api/manga/$titleId/feed?limit=$pageSize&offset=$offset&translatedLanguage[]=en&order[chapter]=asc&includes[]=scanlation_group")
+            val json = getJson("$api/manga/$titleId/feed?limit=$pageSize&offset=$offset&translatedLanguage[]=en&contentRating[]=safe&order[chapter]=asc&includes[]=scanlation_group")
             val data = json.optJSONArray("data") ?: break
             total = json.optInt("total", offset + data.length()).coerceAtLeast(offset + data.length())
             for (i in 0 until data.length()) {

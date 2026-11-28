@@ -35,7 +35,8 @@ private val BrowseMuted = Color(0xFF9A9BA8)
 fun SourceBrowseScreen(
     repository: LibraryRepository,
     modifier: Modifier = Modifier,
-    onReadChapter: (LibraryItem, String) -> Unit
+    onReadChapter: (LibraryItem, String) -> Unit,
+    onOpenWebChapter: (WebReaderTarget) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember { SourceSettings(context) }
@@ -71,6 +72,21 @@ fun SourceBrowseScreen(
         detail = null
         chapters = emptyList()
         message = null
+    }
+
+    fun openWebChapter(manga: MangaItem, chapter: ChapterItem, note: String? = null) {
+        val sourceUrl = allEntries.firstOrNull { it.id == manga.sourceId }?.url ?: manga.sourceUrl.orEmpty()
+        val address = SourceReaderPolicy.inAppUrl(chapter.url ?: chapter.id, sourceUrl)
+        if (address == null) {
+            message = "This chapter has no HTTPS URL that can be opened inside the app."
+            return
+        }
+        recordStage(
+            manga.sourceId, SourceVerificationStage.NATIVE_READER, false,
+            "Opened in the in-app source reader (WebView fallback)"
+        )
+        onOpenWebChapter(WebReaderTarget("${manga.title} · ${chapter.name}", address, sourceUrl, manga.sourceName))
+        note?.let { message = it }
     }
 
     fun openManga(manga: MangaItem) {
@@ -139,6 +155,7 @@ fun SourceBrowseScreen(
             busy = true
             message = null
             results = emptyList()
+            val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
             try {
                 val batches = active.chunked(4).flatMap { group ->
                     group.map { provider -> async {
@@ -152,13 +169,19 @@ fun SourceBrowseScreen(
                         } catch (failure: Exception) {
                             recordStage(provider.id, SourceVerificationStage.ENDPOINT, false, failure.message)
                             recordStage(provider.id, SourceVerificationStage.SEARCH, false, failure.message)
+                            failures += "${provider.displayName}: ${failure.message ?: "search failed"}"
                             emptyList()
                         }
                     } }.awaitAll()
                 }
                 results = batches.flatten().distinctBy { it.sourceId + ":" + it.id }
                     .sortedBy { it.title.lowercase(Locale.ROOT) }
-                if (results.isEmpty()) message = "No native results. A source may use an unsupported template, be unavailable, or require authorization."
+                if (results.isEmpty()) {
+                    val reason = failures.firstOrNull()
+                    message = if (reason.isNullOrBlank())
+                        "No native results. A source may use an unsupported template, be unavailable, or require authorization."
+                    else "No native results. $reason"
+                }
             } finally { busy = false }
         }
     }
@@ -195,13 +218,19 @@ fun SourceBrowseScreen(
 
     fun readChapter(manga: MangaItem, chapter: ChapterItem) {
         val sourceEntry = allEntries.firstOrNull { it.id == manga.sourceId }
-        if (sourceEntry?.canAttemptReading != true) {
-            message = "This source does not have a native chapter/page adapter available."
-            return
-        }
-        val provider = providers.firstOrNull { it.id == manga.sourceId } ?: run {
-            message = "No reading adapter is registered for this source."
-            return
+        val provider = providers.firstOrNull { it.id == manga.sourceId }
+        val sourceUrl = sourceEntry?.url ?: manga.sourceUrl.orEmpty()
+        val chapterAddress = chapter.url ?: chapter.id
+        when (SourceReaderPolicy.mode(sourceEntry, provider != null, chapterAddress, sourceUrl)) {
+            SourceReaderPolicy.Mode.WEB_VIEW -> {
+                openWebChapter(manga, chapter, "Opened in the in-app source reader. Native page extraction is unavailable or unverified for ${manga.sourceName}.")
+                return
+            }
+            SourceReaderPolicy.Mode.NONE -> {
+                message = "This chapter has no safe HTTPS URL that Shirowa can open."
+                return
+            }
+            SourceReaderPolicy.Mode.NATIVE -> Unit
         }
         scope.launch {
             busy = true
@@ -210,19 +239,16 @@ fun SourceBrowseScreen(
             var imageFetchStageRecorded = false
             var nativeReaderStageRecorded = false
             try {
-                val pageItems = provider.pages(chapter.id)
-                val safePages = pageItems.filter { it.url.isNotBlank() && it.url.startsWith("https://", ignoreCase = true) }
-                recordStage(manga.sourceId, SourceVerificationStage.PAGES, safePages.isNotEmpty(),
-                    if (safePages.isNotEmpty()) "${safePages.size} HTTPS page URLs parsed" else "No valid HTTPS page URLs")
+                val pageItems = provider!!.pages(chapter.id).filter {
+                    it.url.isNotBlank() && it.url.startsWith("https://", ignoreCase = true)
+                }
+                recordStage(manga.sourceId, SourceVerificationStage.PAGES, pageItems.isNotEmpty(),
+                    if (pageItems.isNotEmpty()) "${pageItems.size} HTTPS page URLs parsed" else "No valid HTTPS page URLs")
                 pagesStageRecorded = true
-                require(safePages.isNotEmpty()) { "This chapter has no valid HTTPS reader pages. The source may use a different reader template." }
+                require(pageItems.isNotEmpty()) { "This chapter has no valid HTTPS reader pages. The source may use a different reader template." }
                 val libraryItem = persistManga(manga)
                 val localChapterId = stableId("chapter", manga.sourceId, chapter.id).take(72)
-                val files = OfflinePageDownloader(context.filesDir).downloadChapter(
-                    localChapterId,
-                    safePages.map { it.url },
-                    referer = chapter.url ?: manga.sourceUrl
-                )
+                val files = OfflinePageDownloader(context.filesDir).downloadChapter(localChapterId, pageItems)
                 recordStage(manga.sourceId, SourceVerificationStage.IMAGE_FETCH, files.isNotEmpty(),
                     if (files.isNotEmpty()) "${files.size} page images downloaded" else "No page images downloaded")
                 imageFetchStageRecorded = true
@@ -245,7 +271,12 @@ fun SourceBrowseScreen(
                 if (!pagesStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.PAGES, false, failure.message)
                 if (!imageFetchStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.IMAGE_FETCH, false, failure.message)
                 if (!nativeReaderStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.NATIVE_READER, false, failure.message)
-                message = failure.message ?: "Could not open this chapter."
+                val reason = failure.message ?: "Could not open this chapter."
+                if (SourceReaderPolicy.inAppUrl(chapterAddress, sourceUrl) != null) {
+                    openWebChapter(manga, chapter, "Native page loading failed ($reason). Opened the chapter in the in-app source reader.")
+                } else {
+                    message = reason
+                }
             } finally { busy = false }
         }
     }
@@ -280,8 +311,11 @@ fun SourceBrowseScreen(
                 if (manga.description.isNotBlank()) Text(manga.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseMuted, maxLines = 6)
                 val detailSource = allEntries.firstOrNull { it.id == manga.sourceId }
                 if (detailSource?.canAttemptReading == true && !detailSource.canReadChapters) {
-                    Text("Experimental native reader: this source has not passed all verification stages yet. Opening a chapter will test it safely; failures will be reported here.",
+                    Text("Experimental native reader: this source has not passed all verification stages yet. Opening a chapter will test it safely; failures fall back to the in-app source reader.",
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Color(0xFFE0B66D), style = MaterialTheme.typography.bodySmall)
+                } else if (chapters.isNotEmpty()) {
+                    Text("In-app source reader: this source renders its chapter inside Shirowa when native page extraction is unavailable.",
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = BrowseMuted, style = MaterialTheme.typography.bodySmall)
                 }
                 Text("Chapters (${chapters.size})", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -292,21 +326,37 @@ fun SourceBrowseScreen(
                         color = BrowseMuted,
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    val sourceHome = detailSource?.url?.takeIf { SourceReaderPolicy.inAppUrl(it, it) != null }
+                    if (sourceHome != null) {
+                        TextButton(onClick = {
+                            onOpenWebChapter(WebReaderTarget(manga.title, sourceHome, sourceHome, manga.sourceName))
+                            message = "Opened ${manga.sourceName} in the in-app source reader. Choose a chapter there to keep reading inside Shirowa."
+                        }) { Icon(Icons.Default.Public, null); Spacer(Modifier.width(6.dp)); Text("Open source in reader") }
+                    }
                 }
                 LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chapters, key = { it.id }) { chapter ->
-                        val sourceCanAttemptRead = allEntries.firstOrNull { it.id == manga.sourceId }?.canAttemptReading == true
-                        val sourceCanRead = allEntries.firstOrNull { it.id == manga.sourceId }?.canReadChapters == true
-                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp)).clickable(enabled = !busy && sourceCanAttemptRead) {
-                            readChapter(manga, chapter)
-                        }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val sourceEntry = allEntries.firstOrNull { it.id == manga.sourceId }
+                        val providerAvailable = providers.any { it.id == manga.sourceId }
+                        val mode = SourceReaderPolicy.mode(
+                            sourceEntry, providerAvailable, chapter.url ?: chapter.id,
+                            sourceEntry?.url ?: manga.sourceUrl
+                        )
+                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp))
+                            .clickable(enabled = !busy && mode != SourceReaderPolicy.Mode.NONE) {
+                                if (mode == SourceReaderPolicy.Mode.NATIVE) readChapter(manga, chapter)
+                                else openWebChapter(manga, chapter)
+                            }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(chapter.name, fontWeight = FontWeight.Medium)
                                 chapter.language?.takeIf { it.isNotBlank() }?.let { Text(it, color = BrowseMuted, style = MaterialTheme.typography.labelSmall) }
                             }
-                            if (sourceCanRead) Icon(Icons.Default.PlayArrow, "Verified reader", tint = BrowseAccent)
-                            else if (sourceCanAttemptRead) Icon(Icons.Default.PlayArrow, "Try experimental reader", tint = Color(0xFFE0B66D))
-                            else Icon(Icons.Default.Lock, "No reader adapter", tint = BrowseMuted)
+                            when {
+                                mode == SourceReaderPolicy.Mode.NONE -> Icon(Icons.Default.Lock, "No in-app reader for this chapter", tint = BrowseMuted)
+                                mode == SourceReaderPolicy.Mode.WEB_VIEW -> Icon(Icons.Default.Public, "Open in the in-app source reader", tint = BrowseAccent)
+                                sourceEntry?.canReadChapters == true -> Icon(Icons.Default.PlayArrow, "Verified reader", tint = BrowseAccent)
+                                else -> Icon(Icons.Default.PlayArrow, "Try experimental reader", tint = Color(0xFFE0B66D))
+                            }
                         }
                     }
                 }
@@ -399,12 +449,17 @@ fun SourceBrowseScreen(
                                         Text(note, color = BrowseMuted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
-                                if (providerAvailable && entry.canSearch) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                when {
+                                    providerAvailable && entry.canSearch -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text("Search", color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
                                         Switch(checked = settings.isEnabled(entry.id), onCheckedChange = { settings.setEnabled(entry.id, it) })
                                     }
-                                } else Icon(Icons.Default.Lock, "No native search adapter", tint = BrowseMuted)
+                                    SourceReaderPolicy.inAppUrl(entry.url, entry.url) != null -> IconButton(onClick = {
+                                        onOpenWebChapter(WebReaderTarget(entry.name, entry.url, entry.url, entry.name))
+                                        message = "Opened ${entry.name} in the in-app source reader. Choose a chapter there to keep reading inside Shirowa."
+                                    }) { Icon(Icons.Default.Public, "Open source in the in-app reader", tint = BrowseAccent) }
+                                    else -> Icon(Icons.Default.Lock, "No safe HTTPS source URL", tint = BrowseMuted)
+                                }
                             }
                         }
                     }

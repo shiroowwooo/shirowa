@@ -47,6 +47,18 @@ object SourceDirectory {
             }
         }
         fun group(name: String, url: String) {
+            // Asura's responsive site is JS-rendered; its public JSON API is the reliable path.
+            if (name == "Asura Scans") {
+                add(SourceEntry(
+                    "asura-scans", name, url, SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+                    note = "Dedicated public JSON API adapter; native chapter reading is verified after an in-app end-to-end test.",
+                    status = SourceImplementationStatus.DEDICATED_API,
+                    capabilities = mangaDexCapabilities,
+                    readingVerified = false,
+                    safeContentAccess = true
+                ))
+                return
+            }
             add(SourceEntry(
                 "group-" + size, name, url, SourceCategory.SCANLATION, SourceMode.NATIVE_PARSER,
                 note = "Generic HTML parser implemented; source-specific compatibility is unverified.",

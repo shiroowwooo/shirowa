@@ -8,6 +8,7 @@ fun main() {
     check(SourceParsing.chapterNumber("Episode 7") == 7f)
     check(SourceParsing.chapterNumber("Special Extra") == null)
     check(SourceParsing.bestSrcsetCandidate("small.jpg 320w, large.jpg 1200w") == "large.jpg")
+    check(SourceParsing.bestSrcsetCandidate("1200w.jpg 1200w, 320w.jpg 320w") == "1200w.jpg")
     check(SourceParsing.looksLikeChapterLabel("Ch. 42"))
     check(!SourceParsing.looksLikeChapterLabel("Read latest updates"))
     println("Source parsing smoke checks passed.")

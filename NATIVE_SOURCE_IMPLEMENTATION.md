@@ -14,21 +14,21 @@ Capabilities are independent: `CATALOG` does not imply `SEARCH`, `CHAPTER_LIST` 
 
 ## Current directory classification
 
-- MangaDex is the only dedicated API adapter in this patch. Its reader capability remains gated until the source's chapter/page flow is verified on-device.
+- MangaDex and Asura Scans are dedicated API adapters. Both reader capabilities remain gated until each source's chapter/page flow is verified on-device.
 - MyAnimeList Manga, Kitsu, AniList Manga, MangaUpdates, Anime-Planet, and Novel Updates are classified as catalog/metadata-only entries. This patch does not claim a native chapter reader or a working catalog API for these entries.
-- Community and scanlation entries using the shared Madara/Themesia-style HTML provider are marked `PARSER_UNVERIFIED`. They can be tried for catalog search where a provider is registered, but their chapter rows are locked and they cannot participate in unified chapter search until individually verified.
+- Community and scanlation entries using the shared Madara/Themesia-style HTML provider are marked `PARSER_UNVERIFIED`. They can be tried for catalog search where a provider is registered. Their chapter rows open in the embedded source reader (WebView) because native page extraction is not verified; they cannot participate in unified chapter search until individually verified.
 - Official publisher/platform entries remain unavailable until a documented, permitted integration is implemented.
 - Custom HTTPS sources use the same unverified parser status and are not reading-enabled by default.
 
 ## UI and failure handling
 
-The Sources UI shows a status label and capability summary per entry, with filters for reading, catalog-only, experimental, and API classifications. Search toggles are only shown when a native search provider is actually registered. Chapter selection is gated by `canReadChapters`; page URLs must be HTTPS and the downloader must return at least one local file before the existing reader is opened.
+The Sources UI shows a status label and capability summary per entry, with filters for reading, catalog-only, experimental, and API classifications. Search toggles are only shown when a native search provider is actually registered. Chapter selection routes to native extraction only when the adapter is safe/available; otherwise the chapter URL is opened in the embedded source reader. Native page URLs must be HTTPS and the downloader must return at least one local file before the existing reader is opened. If that path fails, the chapter falls back to the embedded reader with a visible explanation.
 
 HTTP errors, empty responses, missing chapters/pages, invalid IDs, and failed downloads are surfaced as UI messages rather than creating an empty reader chapter. The existing Room-backed Library and built-in reader route are retained.
 
 ## Verification limits
 
-This patch was edited from the uploaded v1.6.1 patch archive, which is a partial overlay rather than a complete Android project. Static consistency checks can be performed here, but an Android Gradle build and device/runtime source tests must be run in the user's complete Termux project. No source is labeled `TESTED_NATIVE_PARSER` without evidence. MangaDex is not marked reading-verified until the user confirms its live chapter/page flow on-device.
+This patch was edited from the uploaded v1.6.1 patch archive, which is a partial overlay rather than a complete Android project. Static consistency checks can be performed here, but an Android Gradle build and device/runtime source tests must be run in the user's complete Termux project. No source is labeled `TESTED_NATIVE_PARSER` without evidence. MangaDex and Asura Scans are not marked reading-verified until the user confirms each live chapter/page flow on-device.
 
 ## Applying this overlay
 

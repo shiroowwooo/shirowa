@@ -1,6 +1,8 @@
 package app.shirowa.importer
 
 import android.os.Build
+import app.shirowa.data.PageItem
+import app.shirowa.data.SourceReaderPolicy
 import app.shirowa.downloads.DownloadCheckpoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -14,15 +16,30 @@ import kotlin.coroutines.coroutineContext
 /** Downloads user-supplied HTTPS image URLs for offline reading. The caller is responsible
  * for ensuring that the user is authorized to download the content from its provider. */
 class OfflinePageDownloader(private val filesDir: File) {
+    /** Source-aware overload: each page keeps the referer reported by its adapter. */
+    suspend fun downloadChapter(
+        chapterId: String,
+        pages: List<PageItem>,
+        onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<File> = downloadChapterInternal(chapterId, pages.map { it.url }, pages.map { it.referer }, onProgress)
+
     suspend fun downloadChapter(
         chapterId: String,
         pageUrls: List<String>,
         referer: String? = null,
         onProgress: suspend (completed: Int, total: Int) -> Unit = { _, _ -> }
+    ): List<File> = downloadChapterInternal(chapterId, pageUrls, pageUrls.map { referer }, onProgress)
+
+    private suspend fun downloadChapterInternal(
+        chapterId: String,
+        pageUrls: List<String>,
+        referers: List<String?>,
+        onProgress: suspend (completed: Int, total: Int) -> Unit
     ): List<File> = withContext(Dispatchers.IO) {
         require(chapterId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) { "Invalid chapter identifier." }
         require(pageUrls.isNotEmpty()) { "Add at least one page URL." }
         require(pageUrls.size <= MAX_PAGES) { "A chapter can contain at most $MAX_PAGES pages." }
+        require(referers.size == pageUrls.size) { "Page referer list does not match the page list." }
         val folder = File(filesDir, "downloads/$chapterId").apply {
             require(mkdirs() || isDirectory) { "Could not create the download folder." }
         }
@@ -45,7 +62,7 @@ class OfflinePageDownloader(private val filesDir: File) {
             if (!reusable && output.exists()) {
                 require(output.delete()) { "Could not replace an incomplete page ${index + 1}." }
             }
-            PageTarget(index, pageUrl, output, reusable)
+            PageTarget(index, pageUrl, referers[index], output, reusable)
         }
 
         // Count every already-verified page before reporting progress. A resumed task therefore
@@ -64,7 +81,7 @@ class OfflinePageDownloader(private val filesDir: File) {
         try {
             targets.filterNot { it.reusable }.forEach { target ->
                 coroutineContext.ensureActive()
-                val page = downloadPage(folder, target.index, target.url, target.output, referer)
+                val page = downloadPage(folder, target.index, target.url, target.output, target.referer)
                 totalBytes = DownloadCheckpoint.addBytes(totalBytes, page.length(), MAX_CHAPTER_BYTES)
                     ?: run {
                         page.delete()
@@ -149,7 +166,10 @@ class OfflinePageDownloader(private val filesDir: File) {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Shirowa/1.6 Android")
+                setRequestProperty("User-Agent", SourceReaderPolicy.IMAGE_USER_AGENT)
+                setRequestProperty("Accept", SourceReaderPolicy.IMAGE_ACCEPT)
+                setRequestProperty("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
+                setRequestProperty("Cache-Control", "no-cache")
                 if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
             }
             connection.connect()
@@ -174,6 +194,7 @@ class OfflinePageDownloader(private val filesDir: File) {
     private data class PageTarget(
         val index: Int,
         val url: String,
+        val referer: String?,
         val output: File,
         val reusable: Boolean
     )

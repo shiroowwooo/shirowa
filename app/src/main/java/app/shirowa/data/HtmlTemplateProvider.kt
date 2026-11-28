@@ -7,6 +7,7 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -41,7 +42,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
         var lastFailure: Exception? = null
         for (address in candidates) {
             try {
-                val doc = getDocument(address)
+                val doc = getDocument(address, root)
                 val cards = doc.select(
                     ".c-tabs-item__content, .page-item-detail, .manga, .manga-card, .manga-item, .series-card, .list-truyen-item-wrap, .story_item, .bs, .bsx, .utao, .unit, .post-item, .item-thumb, .item, .search-item, .book-item, .series-item"
                 )
@@ -161,7 +162,8 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
     private fun extractImageUrlsFromScripts(doc: Document, base: String): List<String> {
         val pattern = Regex("""https?:\\?/\\?/[^"'\\s<>]+?\.(?:jpe?g|png|webp)(?:\?[^"'\\s<>]*)?""", RegexOption.IGNORE_CASE)
         return doc.select("script:not([src])").flatMap { script ->
-            pattern.findAll(script.data().ifBlank { script.html() }).mapNotNull { match ->
+            val decoded = Parser.unescapeEntities(script.data().ifBlank { script.html() }, false)
+            pattern.findAll(decoded).mapNotNull { match ->
                 val raw = match.value.replace("\\\\/", "/").replace("\\/", "/")
                 SourceParsing.normalizeHttpsUrl(raw, base)
             }.toList()
@@ -186,9 +188,9 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
         repeat(3) { attempt ->
             try {
                 val request = Request.Builder().url(normalized)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36 Shirowa/1.6")
+                    .header("User-Agent", SourceReaderPolicy.BROWSER_USER_AGENT)
                     .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-                    .header("Accept-Language", "en-US,en;q=0.8")
+                    .header("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
                     .header("Cache-Control", "no-cache")
                     .apply { referer?.let { header("Referer", it) } }
                     .build()
@@ -234,6 +236,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
 object SourceProviderRegistry {
     fun providers(entries: List<SourceEntry> = SourceDirectory.entries): List<SourceProvider> = buildList {
         add(MangaDexProvider())
+        if (entries.any { it.id == "asura-scans" }) add(AsuraComicsProvider())
         entries.filter { it.mode == SourceMode.NATIVE_PARSER && it.canSearch }
             .forEach { entry -> add(HtmlTemplateProvider(entry)) }
     }.distinctBy { it.id }

@@ -18,9 +18,20 @@ object SourceParsing {
             .find(label)?.groupValues?.getOrNull(1)?.toFloatOrNull()
     }.getOrNull()
 
+    /**
+     * Picks the largest declared srcset candidate. Many themes list small images last,
+     * so choosing the final entry silently downloads thumbnails instead of pages.
+     */
     fun bestSrcsetCandidate(value: String): String? = value.split(',')
-        .map { it.trim().substringBefore(' ').trim() }
-        .lastOrNull { it.isNotBlank() && !it.startsWith("data:", true) }
+        .map { it.trim() }
+        .mapNotNull { candidate ->
+            val parts = candidate.split(Regex("\\s+"), limit = 2)
+            val url = parts.firstOrNull()?.takeIf { it.isNotBlank() && !it.startsWith("data:", true) }
+                ?: return@mapNotNull null
+            val descriptor = parts.getOrNull(1)?.trim()?.removeSuffix("w")?.removeSuffix("x")?.toFloatOrNull() ?: 0f
+            url to descriptor
+        }
+        .maxByOrNull { it.second }?.first
 
     fun looksLikeChapterLabel(value: String): Boolean =
         Regex("(?i)\\b(chapter|ch\\.?|episode|ep\\.?)\\s*#?\\d+").containsMatchIn(value)

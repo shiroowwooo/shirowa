@@ -8,6 +8,12 @@ provider = (ROOT / "app/src/main/java/app/shirowa/data/SourceProvider.kt").read_
 directory = (ROOT / "app/src/main/java/app/shirowa/data/SourceDirectory.kt").read_text()
 browse = (ROOT / "app/src/main/java/app/shirowa/ui/SourceBrowseScreen.kt").read_text()
 registry = (ROOT / "app/src/main/java/app/shirowa/data/HtmlTemplateProvider.kt").read_text()
+reader_policy = (ROOT / "app/src/main/java/app/shirowa/data/SourceReaderPolicy.kt").read_text()
+web_view = (ROOT / "app/src/main/java/app/shirowa/ui/SourceWebViewScreen.kt").read_text()
+main_activity = (ROOT / "app/src/main/java/app/shirowa/MainActivity.kt").read_text()
+downloader = (ROOT / "app/src/main/java/app/shirowa/importer/OfflinePageDownloader.kt").read_text()
+mangadex = (ROOT / "app/src/main/java/app/shirowa/data/MangaDexProvider.kt").read_text()
+asura = (ROOT / "app/src/main/java/app/shirowa/data/AsuraComicsProvider.kt").read_text()
 
 assert "enum class SourceCapability" in provider
 assert "enum class SourceImplementationStatus" in provider
@@ -25,7 +31,18 @@ assert 'entry.canReadChapters' in browse
 assert 'entry.canAttemptReading' in browse
 assert 'entry.statusLabel' in browse
 assert 'capabilityFilter' in browse
-assert 'safePages.isNotEmpty()' in browse
+assert 'pageItems.isNotEmpty()' in browse
 assert 'SourceVerificationStage.NATIVE_READER' in browse
 assert 'files.isNotEmpty()' in browse
+assert 'SourceReaderPolicy.Mode.WEB_VIEW' in browse
+assert 'onOpenWebChapter' in browse
+assert 'SourceReaderPolicy.inAppUrl(entry.url, entry.url)' in browse
+assert 'WebReaderTarget(entry.name, entry.url, entry.url, entry.name)' in browse
+assert 'enum class Mode { NATIVE, WEB_VIEW, NONE }' in reader_policy
+assert 'WebViewClient' in web_view and 'MIXED_CONTENT_NEVER_ALLOW' in web_view
+assert 'shouldOverrideUrlLoading' in web_view
+assert 'SourceWebViewScreen' in main_activity
+assert 'pages.map { it.referer }' in downloader
+assert 'contentRating[]=safe' in mangadex
+assert '$api/series/$slug/chapters/$chapterSlug' in asura
 print("Source registry capability profile smoke checks passed.")

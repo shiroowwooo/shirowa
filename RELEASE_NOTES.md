@@ -1,3 +1,29 @@
+# Shirowa v1.7.0
+
+## In-app chapter opening for every source
+- Added a hardened embedded `WebView` reader. Native extraction still runs first for safe adapters, but any missing/unverified/blocked native path now falls back to the source's own chapter page inside Shirowa instead of a dead end.
+- Navigation stays in-app and is restricted to HTTPS URLs on the configured source host; external schemes, downloads, file/content URLs, invalid certificates, and non-HTTPS redirects are rejected with a visible error.
+- Source home pages can also be opened in the embedded reader from the directory and from a title with no parsed chapters, so a source whose parser misses chapter links is still reachable in-app.
+- Page downloads now use the per-page referer supplied by the adapter and browser-like image headers. `srcset` selection picks the largest declared image instead of the last one.
+- Search failures are surfaced with the source name and reason instead of collapsing into a generic empty result.
+
+## Source-by-source changes
+| Source / family | Change in v1.7.0 |
+| --- | --- |
+| MangaDex | Restored `contentRating[]=safe` on the chapter feed (search already had it). Native API path remains first choice; WebView fallback covers API/page-host failures. No source status is auto-promoted. |
+| Asura Scans | Replaced the JS-rendered HTML template with a dedicated public JSON API adapter (`api.asurascans.com`) for search, details, chapters, and page images. Mature genres are filtered; premium/locked/early-access chapters produce a clear message and fall back to the in-app reader. |
+| Reaper Scans, Flame Comics, Luminous Scans, Void Scans, Reset Scans, Leviatan Scans, Alpha Scans, Immortal Updates, Night Scans, Zero Scans, Realm Scans, Asura Light, MangaLife, KunManga, Harimanga, ManhuaPlus, ManhuaUS, ManhuaScan, ManhwaClan, Manhwa18, Webtoon.xyz, Toonily, MangaSY, MangaRaw, Rawkuma, Korean Webtoons, Scanlation Wiki, Bored Corona Kids, Gourmet Scans, Cursed Speech, Dragon Tea, Trinitia Scans, SushiScan, Kun Manga Groups | Shared HTML parser stays unverified for native reading. Parsed chapter links now open in the embedded WebView instead of being locked; source home pages are reachable in-app if chapter parsing fails. |
+| MangaPark, MangaFire, MangaReader, MangaBuddy, MangaKakalot, MangaSee, Bato.to, Comick, MangaKatana, MangaNato, MangaReader.to, MangaOwl, MangaHere, KissManga, MangaTown, MangaFreak, MangaStream, MangaHub, MangaTX, MangaGo, MangaOni, MangaGeko, MangaPill, MangaZip, MangaDex Forums, MangaCola, MangaHihi (generic community HTML entries) | Same WebView chapter fallback and source-home fallback. No per-host compatibility is claimed without end-to-end verification. |
+| Custom HTTPS sources | Added through the directory; native parser stays gated, while any returned chapter URL opens in the embedded reader. |
+| MyAnimeList Manga, Kitsu, AniList Manga, MangaUpdates, Anime-Planet, Novel Updates | Still catalog/metadata-only for native integration. Their public sites can be opened in the embedded reader from the directory, but no chapter adapter is invented. |
+| All official publisher/platform entries (WEBTOON, MANGA Plus, VIZ, K MANGA, and the rest) | Still marked unavailable for native integration. No login, purchase, DRM, or access-control bypass is attempted; their public site can be browsed in-app only if the user chooses it from the directory. |
+
+## Verification boundary
+- JVM source-policy, parser, registry, backup, storage, reader, and migration smoke suites pass locally.
+- Android Gradle compilation and device verification remain unavailable in this environment. No source is marked end-to-end verified by this change, and no APK, push, tag, or GitHub release was created.
+
+---
+
 # Shirowa v1.6.3
 
 ## Native source verification and guarded reading
