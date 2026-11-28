@@ -30,14 +30,25 @@ class AsuraComicsProvider : SourceProvider {
     override suspend fun search(query: String): List<MangaItem> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "Enter a title to search." }
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val data = getJson("$api/search?q=$encoded").optJSONArray("data") ?: return@withContext emptyList()
-        buildList {
+        parseSeries(getJson("$api/search?q=$encoded"))
+    }
+
+    /** The site's own popular ranking; fit for the Recommended Manhwa landing feed. */
+    override suspend fun recommended(): List<MangaItem> = withContext(Dispatchers.IO) {
+        parseSeries(getJson("$api/series?sort=popular"))
+    }
+
+    private fun parseSeries(json: JSONObject): List<MangaItem> {
+        val data = json.optJSONArray("data") ?: return emptyList()
+        return buildList {
             for (index in 0 until data.length()) {
                 val item = data.optJSONObject(index) ?: continue
                 if (isExplicitAdult(item)) continue
                 val slug = item.optString("slug").takeIf { slugPattern.matches(it) } ?: continue
                 val title = item.optString("title").takeIf { it.isNotBlank() } ?: continue
                 val cover = item.optString("cover").takeIf { it.startsWith("https://", true) }
+                val latest = item.optJSONArray("latest_chapters")?.optJSONObject(0)
+                val latestNumber = latest?.optString("number")?.takeIf { it.isNotBlank() }
                 add(MangaItem(
                     id = slug,
                     title = title,
@@ -49,7 +60,10 @@ class AsuraComicsProvider : SourceProvider {
                     sourceUrl = sourceUrl(item, slug),
                     status = item.optString("status").takeIf { it.isNotBlank() },
                     authors = listOfNotNull(optText(item.opt("author"))),
-                    genres = textList(item.optJSONArray("genres"))
+                    genres = textList(item.optJSONArray("genres")),
+                    latestChapter = latestNumber?.let { "Chapter $it" },
+                    rating = item.optDouble("rating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+                        ?.let { "%.1f".format(it) }
                 ))
             }
         }

@@ -1,3 +1,25 @@
+# Shirowa v1.8.0
+
+## Recommended Manhwa on every source
+- Selecting any source now opens a **Recommended Manhwa** landing feed immediately instead of an empty search box. The feed tries the adapter's own popular/trending endpoint first, then a canonical popular-title search, then a curated per-source list. Every registered source therefore opens with clickable cards.
+- Added loading skeletons, source-level error/retry messaging, a Refresh action, and pull-to-refresh. Feeds are cached in memory for 10 minutes so switching sources back and forth does not repeat network work.
+- Cover images are loaded with browser-like `User-Agent`, `Accept`, `Accept-Language`, and source `Referer` headers to avoid CDN 403s. The visible source of each feed (live / search fallback / curated) is labelled rather than disguised as live data.
+- Recommended cards with a native adapter open title details and chapter lists inside Browse. Chapters keep the existing native-first, in-app `WebView` fallback routing. Curated cards and sources without an adapter open the source's own page inside the embedded reader, never an external browser.
+
+## Source-by-source changes
+| Source / family | Change in v1.8.0 |
+| --- | --- |
+| MangaDex | Live popular feed from `order[followedCount]=desc`, still `contentRating[]=safe`, with title/cover/chapter-count metadata. API requests keep the non-browser client UA (browser UA triggers the MangaDex edge challenge) and now include browser referer/language headers. |
+| Asura Scans | Live popular ranking from `api.asurascans.com/api/series?sort=popular`, including cover, rating, status, genres, and latest chapter number. API list requests already carry browser UA, origin, and referer. |
+| All other HTML-template community/scanlation sources | Attempt common popular/trending paths with browser headers; if none parse in time, run a canonical search, then show curated cards that open the source in the in-app reader. Per-host native reading remains unverified. |
+| Catalog-only community sites and official publisher/platform entries | No invented native adapter. Curated Recommended Manhwa cards point at each site's own search page and open inside Shirowa's embedded reader. |
+
+## Verification boundary
+- JVM policy/cache smoke checks cover all 99 configured sources, URL safety, fallback flags, deduplication, and TTL behaviour. Static registry checks confirm every adapter implements `recommended()`.
+- Live popular endpoints were probed for MangaDex and Asura Scans. Generic hosts were not individually verified on-device; curated fallback guarantees a non-empty feed regardless. No source status was promoted by this change.
+
+---
+
 # Shirowa v1.7.0
 
 ## In-app chapter opening for every source

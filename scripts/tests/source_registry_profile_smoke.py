@@ -14,6 +14,8 @@ main_activity = (ROOT / "app/src/main/java/app/shirowa/MainActivity.kt").read_te
 downloader = (ROOT / "app/src/main/java/app/shirowa/importer/OfflinePageDownloader.kt").read_text()
 mangadex = (ROOT / "app/src/main/java/app/shirowa/data/MangaDexProvider.kt").read_text()
 asura = (ROOT / "app/src/main/java/app/shirowa/data/AsuraComicsProvider.kt").read_text()
+recommendations = (ROOT / "app/src/main/java/app/shirowa/data/SourceRecommendationPolicy.kt").read_text()
+repository = (ROOT / "app/src/main/java/app/shirowa/data/SourceRecommendationRepository.kt").read_text()
 
 assert "enum class SourceCapability" in provider
 assert "enum class SourceImplementationStatus" in provider
@@ -45,4 +47,20 @@ assert 'SourceWebViewScreen' in main_activity
 assert 'pages.map { it.referer }' in downloader
 assert 'contentRating[]=safe' in mangadex
 assert '$api/series/$slug/chapters/$chapterSlug' in asura
+
+# Every adapter supplies a popular feed; the repository guarantees a non-empty result.
+assert 'suspend fun recommended()' in provider
+for adapter in (mangadex, asura, registry):
+    assert 'override suspend fun recommended()' in adapter
+assert 'curatedFor' in recommendations
+assert 'sourceSearchUrl' in recommendations
+assert 'SourceRecommendationCache' in recommendations
+assert 'withTimeoutOrNull' in repository
+assert 'RecommendationOrigin.CURATED' in repository
+assert 'Recommended Manhwa' in browse
+assert 'PullToRefreshBox' in browse
+assert 'RecommendationSkeleton' in browse
+assert 'SourceRecommendationCache' in browse
+assert 'isCuratedFallback' in browse
+assert 'setHeader("Referer", it)' in browse
 print("Source registry capability profile smoke checks passed.")

@@ -8,6 +8,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -18,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import app.shirowa.data.*
 import app.shirowa.importer.OfflinePageDownloader
 import kotlinx.coroutines.async
@@ -31,6 +37,7 @@ private val BrowsePanel = Color(0xFF1A1C24)
 private val BrowseAccent = Color(0xFFB69CFF)
 private val BrowseMuted = Color(0xFF9A9BA8)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SourceBrowseScreen(
     repository: LibraryRepository,
@@ -55,6 +62,9 @@ fun SourceBrowseScreen(
     var capabilityFilter by remember { mutableStateOf("All") }
     var showingDirectory by remember { mutableStateOf(true) }
     var selectedProvider by remember { mutableStateOf<SourceProvider?>(null) }
+    var selectedEntry by remember { mutableStateOf<SourceEntry?>(null) }
+    var recommended by remember { mutableStateOf<RecommendedFeed?>(null) }
+    var feedLoading by remember { mutableStateOf(false) }
     var selectedManga by remember { mutableStateOf<MangaItem?>(null) }
     var detail by remember { mutableStateOf<MangaItem?>(null) }
     var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
@@ -65,6 +75,30 @@ fun SourceBrowseScreen(
     fun recordStage(sourceId: String, stage: SourceVerificationStage, passed: Boolean, note: String? = null) {
         settings.recordVerificationStage(sourceId, stage, passed, note)
         verificationRevision++
+    }
+
+    fun loadRecommended(entry: SourceEntry, force: Boolean = false) {
+        if (!force) {
+            SourceRecommendationCache.get(entry.id)?.let {
+                recommended = it
+                return
+            }
+        }
+        feedLoading = true
+        scope.launch {
+            try {
+                recommended = SourceRecommendationRepository.load(
+                    entry, providers.firstOrNull { it.id == entry.id }, force
+                )
+            } catch (failure: Exception) {
+                recommended = RecommendedFeed(
+                    emptyList(), RecommendationOrigin.CURATED,
+                    failure.message ?: "Could not load recommendations for ${entry.name}."
+                )
+            } finally {
+                feedLoading = false
+            }
+        }
     }
 
     fun returnToSearch() {
@@ -141,6 +175,21 @@ fun SourceBrowseScreen(
                 message = failure.message ?: "Could not load manga details."
             } finally { busy = false }
         }
+    }
+
+    fun openRecommended(manga: MangaItem) {
+        val sourceUrl = selectedEntry?.url ?: manga.sourceUrl.orEmpty()
+        val hasAdapter = providers.any { it.id == manga.sourceId }
+        if (manga.isCuratedFallback || !hasAdapter) {
+            val address = SourceReaderPolicy.inAppUrl(manga.sourceUrl, sourceUrl)
+            if (address == null) {
+                message = "This title has no HTTPS source URL that Shirowa can open."
+                return
+            }
+            onOpenWebChapter(WebReaderTarget(manga.title, address, sourceUrl, manga.sourceName))
+            return
+        }
+        openManga(manga)
     }
 
     fun runSearch() {
@@ -288,14 +337,18 @@ fun SourceBrowseScreen(
                 Text("Native catalogs · ${providers.size} adapters registered", color = BrowseMuted)
             }
             if (selectedManga != null) TextButton(onClick = { returnToSearch() }) { Text("Back") }
-            else if (!showingDirectory) TextButton(onClick = { selectedProvider = null; showingDirectory = true; message = null }) { Text("Sources") }
+            else if (!showingDirectory) TextButton(onClick = {
+                selectedProvider = null; selectedEntry = null; recommended = null
+                showingDirectory = true; message = null
+            }) { Text("Sources") }
         }
 
         when {
             selectedManga != null -> {
                 val manga = detail ?: selectedManga!!
+                val detailSource = allEntries.firstOrNull { it.id == manga.sourceId }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
-                    AsyncImage(manga.coverUrl, "${manga.title} cover", Modifier.size(112.dp, 152.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    SourceCover(manga, detailSource?.url, Modifier.size(112.dp, 152.dp).clip(RoundedCornerShape(8.dp)))
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(manga.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -308,8 +361,7 @@ fun SourceBrowseScreen(
                     }
                 }
                 if (manga.genres.isNotEmpty()) Text(manga.genres.joinToString(" · "), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
-                if (manga.description.isNotBlank()) Text(manga.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseMuted, maxLines = 6)
-                val detailSource = allEntries.firstOrNull { it.id == manga.sourceId }
+                if (manga.description.isNotBlank()) Text(plainText(manga.description), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseMuted, maxLines = 6)
                 if (detailSource?.canAttemptReading == true && !detailSource.canReadChapters) {
                     Text("Experimental native reader: this source has not passed all verification stages yet. Opening a chapter will test it safely; failures fall back to the in-app source reader.",
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Color(0xFFE0B66D), style = MaterialTheme.typography.bodySmall)
@@ -363,7 +415,10 @@ fun SourceBrowseScreen(
             }
             else -> {
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(showingDirectory, { showingDirectory = true; selectedProvider = null }, label = { Text("Sources") })
+                    FilterChip(showingDirectory, {
+                        showingDirectory = true; selectedProvider = null; selectedEntry = null
+                        recommended = null; message = null
+                    }, label = { Text("Sources") })
                     FilterChip(!showingDirectory, { showingDirectory = false }, label = { Text("Search") })
                 }
                 if (showingDirectory) {
@@ -405,10 +460,13 @@ fun SourceBrowseScreen(
                         items(visible, key = { it.id }) { entry ->
                             val providerAvailable = providers.any { it.id == entry.id }
                             Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).clickable(enabled = providerAvailable) {
+                                Column(Modifier.weight(1f).clickable {
                                     selectedProvider = providers.firstOrNull { it.id == entry.id }
+                                    selectedEntry = entry
+                                    recommended = null
                                     showingDirectory = false
-                                    message = "Search ${entry.name} using its native adapter."
+                                    message = null
+                                    loadRecommended(entry)
                                 }.padding(vertical = 5.dp)) {
                                     Text(entry.name, fontWeight = FontWeight.Medium)
                                     Text(entry.statusLabel, color = when (entry.status) {
@@ -464,23 +522,70 @@ fun SourceBrowseScreen(
                         }
                     }
                 } else {
-                    val selectedName = selectedProvider?.displayName ?: "All enabled sources"
-                    Text(selectedName, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = BrowseAccent)
-                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), label = { Text("Search manhwa") }, singleLine = true,
-                        trailingIcon = { IconButton(enabled = query.isNotBlank() && !busy, onClick = { runSearch() }) { Icon(Icons.Default.Search, "Search") } })
-                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = BrowseMuted) }
-                    LazyColumn(contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(results, key = { it.sourceId + it.id }) { manga ->
-                            Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).clickable { openManga(manga) }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AsyncImage(manga.coverUrl, "${manga.title} cover", Modifier.size(64.dp, 84.dp), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(manga.title, fontWeight = FontWeight.SemiBold)
-                                    Text(manga.sourceName, color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
-                                    Text(manga.description, color = BrowseMuted, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                    val feed = recommended
+                    val feedEntry = selectedEntry
+                    PullToRefreshBox(
+                        isRefreshing = feedLoading && feed != null && feedEntry != null,
+                        onRefresh = { feedEntry?.let { loadRecommended(it, force = true) } },
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        LazyColumn(
+                            contentPadding = PaddingValues(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (feedEntry != null) {
+                                item(key = "source-name") {
+                                    Text(
+                                        selectedProvider?.displayName ?: feedEntry.name,
+                                        color = BrowseAccent, fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
                                 }
-                                Icon(Icons.Default.ChevronRight, null, tint = BrowseMuted)
+                                item(key = "recommended-title") {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Recommended Manhwa", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(onClick = { loadRecommended(feedEntry, force = true) }) { Text("Refresh") }
+                                    }
+                                }
+                                when {
+                                    feed == null || (feedLoading && feed.items.isEmpty()) -> {
+                                        items(4) { RecommendationSkeleton() }
+                                    }
+                                    feed.items.isEmpty() -> {
+                                        item(key = "feed-error") {
+                                            Text(feed.note ?: "No recommendations available.", color = BrowseMuted)
+                                            TextButton(onClick = { loadRecommended(feedEntry, force = true) }) { Text("Retry") }
+                                        }
+                                    }
+                                    else -> {
+                                        item(key = "feed-note") {
+                                            feed.note?.let { Text(it, color = BrowseMuted, style = MaterialTheme.typography.labelSmall) }
+                                        }
+                                        items(feed.items, key = { it.sourceId + ":" + it.id }) { manga ->
+                                            RecommendedCard(manga, feedEntry.url) { openRecommended(manga) }
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "search-field") {
+                                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search manhwa") }, singleLine = true,
+                                    trailingIcon = { IconButton(enabled = query.isNotBlank() && !busy, onClick = { runSearch() }) { Icon(Icons.Default.Search, "Search") } })
+                            }
+                            if (busy) item(key = "search-progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                            message?.let { item(key = "message") { Text(it, color = BrowseMuted, style = MaterialTheme.typography.bodySmall) } }
+                            items(results, key = { it.sourceId + it.id }) { manga ->
+                                Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).clickable { openManga(manga) }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    SourceCover(manga, feedEntry?.url, Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)))
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(manga.title, fontWeight = FontWeight.SemiBold)
+                                        Text(manga.sourceName, color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
+                                        Text(plainText(manga.description), color = BrowseMuted, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, null, tint = BrowseMuted)
+                                }
                             }
                         }
                     }
@@ -490,6 +595,83 @@ fun SourceBrowseScreen(
         if (busy && message != null) Text(message!!, Modifier.padding(12.dp), color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
     }
 }
+
+/** Cover requests carry browser-like headers because several CDNs reject bare image loads. */
+@Composable
+private fun SourceCover(
+    manga: MangaItem,
+    referer: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val context = LocalContext.current
+    val url = manga.coverUrl
+    if (url.isNullOrBlank()) {
+        Box(modifier.background(BrowsePanel, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Text(manga.title.take(1).uppercase(), color = BrowseAccent, fontWeight = FontWeight.Bold)
+        }
+        return
+    }
+    val request = remember<ImageRequest>(context, url, referer) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .setHeader("User-Agent", SourceReaderPolicy.BROWSER_USER_AGENT)
+            .setHeader("Accept", SourceReaderPolicy.IMAGE_ACCEPT)
+            .setHeader("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
+            .apply { referer?.takeIf { it.isNotBlank() }?.let { setHeader("Referer", it) } }
+            .crossfade(true)
+            .build()
+    }
+    AsyncImage(model = request, contentDescription = "${manga.title} cover", modifier = modifier, contentScale = contentScale)
+}
+
+@Composable
+private fun RecommendedCard(manga: MangaItem, sourceUrl: String?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SourceCover(manga, sourceUrl, Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(manga.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
+            val metadata = listOfNotNull(
+                manga.latestChapter,
+                manga.rating?.let { "★ $it" },
+                manga.chapterCount?.let { "$it chapters" }
+            ).joinToString(" · ")
+            if (metadata.isNotBlank()) Text(metadata, color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
+            Text(manga.sourceName, color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
+            Text(plainText(manga.description), color = BrowseMuted, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(Icons.Default.ChevronRight, null, tint = BrowseMuted)
+    }
+}
+
+@Composable
+private fun RecommendationSkeleton() {
+    Row(
+        Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF363945)))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Box(Modifier.fillMaxWidth(0.7f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF363945)))
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth(0.45f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF363945)))
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth(0.9f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF363945)))
+        }
+    }
+}
+
+private fun plainText(raw: String): String = raw
+    .replace(Regex("<[^>]+>"), " ")
+    .replace("&nbsp;", " ")
+    .replace("&amp;", "&")
+    .replace(Regex("\\s+"), " ")
+    .trim()
 
 private fun stableId(kind: String, source: String, remoteId: String): String {
     val bytes = MessageDigest.getInstance("SHA-256").digest("$source|$remoteId".toByteArray())

@@ -13,7 +13,11 @@ data class MangaItem(
     val sourceUrl: String? = null,
     val status: String? = null,
     val authors: List<String> = emptyList(),
-    val genres: List<String> = emptyList()
+    val genres: List<String> = emptyList(),
+    val latestChapter: String? = null,
+    val rating: String? = null,
+    /** Curated cards point at a source search page instead of a native series ID. */
+    val isCuratedFallback: Boolean = false
 )
 
 data class ChapterItem(
@@ -50,6 +54,13 @@ interface SourceProvider {
     suspend fun details(manga: MangaItem): MangaItem = manga
     suspend fun chapters(titleId: String): List<ChapterItem>
     suspend fun pages(chapterId: String): List<PageItem>
+
+    /**
+     * Popular/trending/featured catalog shown as soon as a source is selected.
+     * Adapters without a dedicated feed leave the default empty; the repository
+     * then runs a canonical query and finally falls back to curated cards.
+     */
+    suspend fun recommended(): List<MangaItem> = emptyList()
 }
 
 enum class SourceCategory { OFFICIAL, COMMUNITY, SCANLATION }

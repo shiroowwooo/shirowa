@@ -19,11 +19,22 @@ class MangaDexProvider : SourceProvider {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         // MangaDex content-rating filter is explicit: never query mature/erotica/pornographic titles.
         val json = getJson("$api/manga?title=$q&limit=30&contentRating[]=safe&includes[]=cover_art&order[relevance]=desc")
-        val data = json.optJSONArray("data") ?: return@withContext emptyList()
-        buildList {
+        parseFeed(json)
+    }
+
+    /** Followed-count ordering is MangaDex's public popularity feed, safe-filtered like search. */
+    override suspend fun recommended(): List<SourceTitle> = withContext(Dispatchers.IO) {
+        val json = getJson("$api/manga?limit=40&contentRating[]=safe&includes[]=cover_art&order[followedCount]=desc")
+        parseFeed(json)
+    }
+
+    private fun parseFeed(json: JSONObject): List<SourceTitle> {
+        val data = json.optJSONArray("data") ?: return emptyList()
+        return buildList {
             for (i in 0 until data.length()) {
                 val item = data.optJSONObject(i) ?: continue
                 val attrs = item.optJSONObject("attributes") ?: continue
+                if (!attrs.optString("contentRating").equals("safe", ignoreCase = true)) continue
                 val id = item.optString("id").takeIf { it.matches(Regex("[0-9a-fA-F-]{36}")) } ?: continue
                 val titles = attrs.optJSONObject("title")
                 val title = titles?.optString("en")?.takeIf { it.isNotBlank() }
@@ -41,8 +52,14 @@ class MangaDexProvider : SourceProvider {
                     }
                 }
                 if (title.isBlank()) continue
-                add(SourceTitle(id, title, description, coverFile?.takeIf { it.isNotBlank() }?.let { "$coverBase/$id/$it.256.jpg" },
-                    sourceId = this@MangaDexProvider.id, sourceName = displayName, sourceUrl = "https://mangadex.org/title/$id"))
+                add(SourceTitle(
+                    id, title, description,
+                    coverFile?.takeIf { it.isNotBlank() }?.let { "$coverBase/$id/$it.256.jpg" },
+                    sourceId = this@MangaDexProvider.id, sourceName = displayName,
+                    sourceUrl = "https://mangadex.org/title/$id",
+                    chapterCount = attrs.optInt("lastChapter").takeIf { it > 0 },
+                    latestChapter = attrs.optString("lastChapter").takeIf { it.isNotBlank() }
+                ))
             }
         }
     }
@@ -143,8 +160,12 @@ class MangaDexProvider : SourceProvider {
             requestMethod = "GET"
             connectTimeout = 12_000
             readTimeout = 20_000
+            // MangaDex redirects browser-like UAs to a challenge page; its API requires
+            // an explicit client UA. Referer/language still mirror a normal browser.
             setRequestProperty("User-Agent", "Shirowa/1.6 (Android native source adapter)")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
+            setRequestProperty("Referer", "https://mangadex.org/")
         }
         try {
             val code = connection.responseCode

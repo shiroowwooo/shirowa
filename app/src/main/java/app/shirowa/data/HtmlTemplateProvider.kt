@@ -30,6 +30,9 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
         .retryOnConnectionFailure(true)
         .build()
 
+    private val cardSelector =
+        ".c-tabs-item__content, .page-item-detail, .manga, .manga-card, .manga-item, .series-card, .list-truyen-item-wrap, .story_item, .bs, .bsx, .utao, .unit, .post-item, .item-thumb, .item, .search-item, .book-item, .series-item"
+
     override suspend fun search(query: String): List<MangaItem> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "Enter a title to search." }
         val encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
@@ -42,21 +45,8 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
         var lastFailure: Exception? = null
         for (address in candidates) {
             try {
-                val doc = getDocument(address, root)
-                val cards = doc.select(
-                    ".c-tabs-item__content, .page-item-detail, .manga, .manga-card, .manga-item, .series-card, .list-truyen-item-wrap, .story_item, .bs, .bsx, .utao, .unit, .post-item, .item-thumb, .item, .search-item, .book-item, .series-item"
-                )
-                val parsed = cards.mapNotNull(::parseCard).distinctBy { it.id }
+                val parsed = parseCards(getDocument(address, root))
                 if (parsed.isNotEmpty()) return@withContext parsed.take(60)
-                // Fallback for templates whose result cards do not use known wrapper classes.
-                val fallback = doc.select("a[href]")
-                    .filter { anchor ->
-                        val label = anchor.text().trim().ifBlank { anchor.attr("title").trim() }
-                        label.length >= 2 && anchor.selectFirst("img") != null
-                    }
-                    .mapNotNull { anchor -> parseCard(anchor.parent() ?: anchor) }
-                    .distinctBy { it.id }
-                if (fallback.isNotEmpty()) return@withContext fallback.take(60)
             } catch (failure: Exception) {
                 lastFailure = failure
             }
@@ -65,6 +55,38 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
             "${entry.name} could not return searchable catalog results. The site may be unavailable or use an unsupported template.",
             lastFailure
         )
+    }
+
+    /** Common server-rendered popular/trending paths across Madara and MangaStream themes. */
+    override suspend fun recommended(): List<MangaItem> = withContext(Dispatchers.IO) {
+        val paths = listOf(
+            "/manga/?order=popular", "/manga/?order=views", "/manga-page/?order=popular",
+            "/mangas/?order=popular", "/series/?order=popular", "/?order=popular",
+            "/popular/", "/top-rated/"
+        )
+        var lastFailure: Exception? = null
+        for (path in paths) {
+            try {
+                val parsed = parseCards(getDocument(root + path, root))
+                if (parsed.isNotEmpty()) return@withContext parsed.take(40)
+            } catch (failure: Exception) {
+                lastFailure = failure
+            }
+        }
+        throw IllegalStateException("${entry.name} has no readable popular/trending feed.", lastFailure)
+    }
+
+    private fun parseCards(doc: Document): List<MangaItem> {
+        val parsed = doc.select(cardSelector).mapNotNull(::parseCard).distinctBy { it.id }
+        if (parsed.isNotEmpty()) return parsed
+        // Fallback for templates whose result cards do not use known wrapper classes.
+        return doc.select("a[href]")
+            .filter { anchor ->
+                val label = anchor.text().trim().ifBlank { anchor.attr("title").trim() }
+                label.length >= 2 && anchor.selectFirst("img") != null
+            }
+            .mapNotNull { anchor -> parseCard(anchor.parent() ?: anchor) }
+            .distinctBy { it.id }
     }
 
     override suspend fun details(manga: MangaItem): MangaItem = withContext(Dispatchers.IO) {
