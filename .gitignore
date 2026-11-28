@@ -8,3 +8,6 @@ dist/
 *.jks
 *.keystore
 keystore.properties
+.ai-memory/
+__pycache__/
+*.pyc

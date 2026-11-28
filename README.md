@@ -141,3 +141,117 @@ The download worker prunes abandoned temporary response files (`.part`) older th
 ## Source verification (v1.6.3)
 
 See [SOURCE_VERIFICATION.md](SOURCE_VERIFICATION.md) for the evidence-based source audit workflow. Source status is promoted only after successful in-app endpoint, search, details, chapter, page, image-fetch, and native-reader checks. Generic HTML adapters remain unverified until individually validated.
+
+## Workspace Memory (standalone developer tooling)
+
+Shirowa is an Android manga reader; it has no AI agent loop or tool-calling runtime. The Workspace Memory system below is therefore a **standalone local-first tool** that gives MCP-capable external clients (Claude Desktop, Cursor, IDE agents) a shared project brain. It does not modify the Android app, its dependencies, or its version code, and it does not inject prompts into an in-app agent (none exists).
+
+### Storage format
+
+Memory lives in a project-configured directory (default `.ai-memory/`) as structured Markdown with YAML frontmatter, so it is readable and editable by hand:
+
+- `MEMORY.md` — durable architecture notes, conventions, and user preferences.
+- `SESSION_LOG.md` — compressed session summaries.
+- `DECISIONS.md` — tracked technical choices, bug fixes, and timestamps.
+- `CODEBASE_MAP.md` — generated file tree, key symbols, entry points, and recent git diffs.
+- `config.json` — optional bounded settings.
+
+Each entry has a stable `id`, `kind`, tags, created/updated timestamps, and a content fingerprint used for deduplication. Writes are atomic (temp file + `os.replace`). The directory is excluded from Git by default.
+
+### Setup
+
+Requirements: Python 3.10+ (standard library only — no pip packages, no model download, no network calls).
+
+```sh
+python3 -m tools.workspace_memory init
+```
+
+### Architecture
+
+- `tools/workspace_memory/store.py` — `memory_read`, `memory_write`, `memory_update`, `memory_search`, `memory_forget` over Markdown files.
+- `tools/workspace_memory/retrieval.py` — hybrid retrieval: BM25-style keyword scoring plus a deterministic local hashed embedding (word features + character trigrams). An `EmbeddingProvider` protocol lets you plug in a real embedding backend later.
+- `tools/workspace_memory/context.py` — budget-aware context block assembly (never exceeds `context_budget_chars`).
+- `tools/workspace_memory/reflection.py` — post-task reflection that extracts explicitly marked facts, preferences, conventions, decisions, bug fixes, and session summaries, skipping duplicates.
+- `tools/workspace_memory/codebase_map.py` — bounded repo map with auto-refresh (`map_max_age_seconds`).
+- `tools/workspace_memory/suggestions.py` — 2–3 deterministic, actionable follow-ups based on the task, mapped files, and recorded decisions.
+- `tools/workspace_memory/mcp.py` — MCP stdio bridge using line-delimited JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`, `ping`).
+
+The semantic component is an **approximation**, not a neural embedding: it is private, reproducible, and offline. No context is automatically injected anywhere; an external agent calls `memory_search` / `context` or reads `.ai-memory/MEMORY.md` itself.
+
+### Configuration
+
+Default `.ai-memory/config.json` values (all optional and bounded):
+
+```json
+{
+  "context_budget_chars": 2200,
+  "top_k": 5,
+  "embedding_dim": 96,
+  "max_entry_chars": 700,
+  "map_max_files": 700,
+  "map_max_age_seconds": 3600
+}
+```
+
+Override the directory with `--dir` or `AI_MEMORY_DIR`. `AI_MEMORY_DIR` wins over the default; explicit `--dir` wins over both.
+
+### Usage examples
+
+```sh
+python3 -m tools.workspace_memory write \
+  --kind decision \
+  --title "Room owns local library state" \
+  --body "Library, chapters, progress, and downloads stay in Room; app-private files hold page images." \
+  --tags android,room
+
+python3 -m tools.workspace_memory read --file MEMORY
+python3 -m tools.workspace_memory search "how is reading progress stored"
+python3 -m tools.workspace_memory context "archive import limits" --max-chars 1200
+python3 -m tools.workspace_memory update --id mem-xxxxxxxxxx --body "Updated decision text."
+python3 -m tools.workspace_memory forget --id mem-xxxxxxxxxx
+
+printf '%s\n' \
+  '[fact] Tall webtoon pages are split into 1536-pixel strips' \
+  '[preference] Keep downloads in app-private storage' \
+  '[bug-fix] Fixed retry resetting progress to zero' \
+  | python3 -m tools.workspace_memory reflect --input - --session "Reviewed archive limits and reader progress."
+
+python3 -m tools.workspace_memory map --refresh
+python3 -m tools.workspace_memory suggest "Fix a crash in ArchiveImporter parsing"
+```
+
+`reflect` also accepts label prefixes such as `Remember:`, `Prefer:`, `Decision:`, `Fixed:`, and `Convention:` on plain lines.
+
+### MCP client setup
+
+Claude Desktop / Cursor stdio configuration (use absolute paths):
+
+```json
+{
+  "mcpServers": {
+    "shirowa-memory": {
+      "command": "/absolute/path/to/shirowa/scripts/workspace-memory-mcp.sh",
+      "env": { "AI_MEMORY_DIR": "/absolute/path/to/shirowa/.ai-memory" }
+    }
+  }
+}
+```
+
+The server exposes `memory_read`, `memory_write`, `memory_update`, `memory_search`, `memory_forget`, `codebase_map`, and `suggest_next_steps`. To test it manually:
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+  | python3 -m tools.workspace_memory serve
+```
+
+### Tests
+
+```sh
+bash scripts/test-workspace-memory.sh
+```
+
+This runs a Python syntax check plus 18 unit/integration smoke tests covering persistence across store instances, atomic rewrites, exact/near-duplicate deduplication, reflection extraction, hybrid retrieval ranking and fuzzy matching, context budgets, codebase map generation/refresh staleness, proactive suggestions, CLI round trips, and the MCP stdio handshake/tool calls. It does not exercise Android, Gradle, or on-device behavior.
+
+This repository has no `LICENSE` file; the tool follows the repository's existing source-only distribution posture and adds no new dependency or license claim.
