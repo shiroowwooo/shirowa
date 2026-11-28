@@ -14,3 +14,10 @@ __pycache__/
 *.log
 *-source.zip
 shirowa-android-*.zip
+.env
+*.env
+.env.*
+!.env.example
+.credentials
+credentials.json
+gh-credentials.txt
