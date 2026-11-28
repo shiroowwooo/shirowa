@@ -35,7 +35,9 @@ kotlinc \
   "$ROOT/app/src/main/java/app/shirowa/data/SourceParsing.kt" \
   "$ROOT/app/src/main/java/app/shirowa/data/SourceReaderPolicy.kt" \
   "$ROOT/app/src/main/java/app/shirowa/data/SourceRecommendationPolicy.kt" \
+  "$ROOT/app/src/main/java/app/shirowa/data/CoverImagePolicy.kt" \
   "$ROOT/scripts/tests/SourceParsingSmoke.kt" \
+  "$ROOT/scripts/tests/CoverImagePolicySmoke.kt" \
   "$ROOT/scripts/tests/SourceRecommendationSmoke.kt" \
   "$ROOT/scripts/tests/SourceReaderPolicySmoke.kt" \
   "$ROOT/scripts/tests/SourceVerificationPolicySmoke.kt" \
@@ -70,6 +72,7 @@ kotlin -classpath "$CLASSES" app.shirowa.reader.ReaderProgressSmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.data.SourceVerificationPolicySmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.data.SourceParsingSmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.data.SourceReaderPolicySmokeKt
+kotlin -classpath "$CLASSES" app.shirowa.data.CoverImagePolicySmokeKt
 kotlin -classpath "$CLASSES" app.shirowa.data.SourceRecommendationSmokeKt
 
 bash "$ROOT/scripts/test-library-backup.sh"

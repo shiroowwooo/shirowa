@@ -16,7 +16,7 @@ Capabilities are independent: `CATALOG` does not imply `SEARCH`, `CHAPTER_LIST` 
 
 - MangaDex and Asura Scans are dedicated API adapters. Both reader capabilities remain gated until each source's chapter/page flow is verified on-device.
 - MyAnimeList Manga, Kitsu, AniList Manga, MangaUpdates, Anime-Planet, and Novel Updates are classified as catalog/metadata-only entries. This patch does not claim a native chapter reader or a working catalog API for these entries.
-- Community and scanlation entries using the shared Madara/Themesia-style HTML provider are marked `PARSER_UNVERIFIED`. They can be tried for catalog search where a provider is registered. Their chapter rows open in the embedded source reader (WebView) because native page extraction is not verified; they cannot participate in unified chapter search until individually verified.
+- Community and scanlation entries using the shared Madara/Themesia-style HTML provider are marked `PARSER_UNVERIFIED`. They can be tried for catalog search and on-demand native page extraction where a provider is registered. Chapter pages are downloaded and rendered by Shirowa's native reader; they cannot participate in unified chapter search until individually verified and promoted.
 - Official publisher/platform entries remain unavailable until a documented, permitted integration is implemented.
 - Custom HTTPS sources use the same unverified parser status and are not reading-enabled by default.
 

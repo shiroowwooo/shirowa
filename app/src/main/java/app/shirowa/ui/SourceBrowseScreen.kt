@@ -7,10 +7,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material.icons.Icons
@@ -22,8 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import app.shirowa.data.*
 import app.shirowa.importer.OfflinePageDownloader
 import kotlinx.coroutines.async
@@ -42,8 +39,7 @@ private val BrowseMuted = Color(0xFF9A9BA8)
 fun SourceBrowseScreen(
     repository: LibraryRepository,
     modifier: Modifier = Modifier,
-    onReadChapter: (LibraryItem, String) -> Unit,
-    onOpenWebChapter: (WebReaderTarget) -> Unit
+    onReadChapter: (LibraryItem, String) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember { SourceSettings(context) }
@@ -101,26 +97,20 @@ fun SourceBrowseScreen(
         }
     }
 
+    fun openSource(entry: SourceEntry) {
+        selectedProvider = providers.firstOrNull { it.id == entry.id }
+        selectedEntry = entry
+        recommended = null
+        showingDirectory = false
+        message = null
+        loadRecommended(entry)
+    }
+
     fun returnToSearch() {
         selectedManga = null
         detail = null
         chapters = emptyList()
         message = null
-    }
-
-    fun openWebChapter(manga: MangaItem, chapter: ChapterItem, note: String? = null) {
-        val sourceUrl = allEntries.firstOrNull { it.id == manga.sourceId }?.url ?: manga.sourceUrl.orEmpty()
-        val address = SourceReaderPolicy.inAppUrl(chapter.url ?: chapter.id, sourceUrl)
-        if (address == null) {
-            message = "This chapter has no HTTPS URL that can be opened inside the app."
-            return
-        }
-        recordStage(
-            manga.sourceId, SourceVerificationStage.NATIVE_READER, false,
-            "Opened in the in-app source reader (WebView fallback)"
-        )
-        onOpenWebChapter(WebReaderTarget("${manga.title} · ${chapter.name}", address, sourceUrl, manga.sourceName))
-        note?.let { message = it }
     }
 
     fun openManga(manga: MangaItem) {
@@ -178,15 +168,14 @@ fun SourceBrowseScreen(
     }
 
     fun openRecommended(manga: MangaItem) {
-        val sourceUrl = selectedEntry?.url ?: manga.sourceUrl.orEmpty()
         val hasAdapter = providers.any { it.id == manga.sourceId }
         if (manga.isCuratedFallback || !hasAdapter) {
-            val address = SourceReaderPolicy.inAppUrl(manga.sourceUrl, sourceUrl)
-            if (address == null) {
-                message = "This title has no HTTPS source URL that Shirowa can open."
-                return
-            }
-            onOpenWebChapter(WebReaderTarget(manga.title, address, sourceUrl, manga.sourceName))
+            // Curated cards stay useful without inventing a parser or opening a browser.
+            // They open a native title panel with metadata and a clear unavailable note.
+            selectedManga = manga
+            detail = manga
+            chapters = emptyList()
+            message = "${manga.sourceName} has no native chapter adapter in Shirowa. Title details are shown here; no external browser is opened."
             return
         }
         openManga(manga)
@@ -270,16 +259,13 @@ fun SourceBrowseScreen(
         val provider = providers.firstOrNull { it.id == manga.sourceId }
         val sourceUrl = sourceEntry?.url ?: manga.sourceUrl.orEmpty()
         val chapterAddress = chapter.url ?: chapter.id
-        when (SourceReaderPolicy.mode(sourceEntry, provider != null, chapterAddress, sourceUrl)) {
-            SourceReaderPolicy.Mode.WEB_VIEW -> {
-                openWebChapter(manga, chapter, "Opened in the in-app source reader. Native page extraction is unavailable or unverified for ${manga.sourceName}.")
-                return
-            }
-            SourceReaderPolicy.Mode.NONE -> {
-                message = "This chapter has no safe HTTPS URL that Shirowa can open."
-                return
-            }
-            SourceReaderPolicy.Mode.NATIVE -> Unit
+        if (SourceReaderPolicy.mode(sourceEntry, provider != null, chapterAddress, sourceUrl) != SourceReaderPolicy.Mode.NATIVE) {
+            message = "No native chapter-page adapter is available for ${manga.sourceName}. Shirowa does not open source pages in a browser."
+            return
+        }
+        val adapter = provider ?: run {
+            message = "No native adapter is registered for ${manga.sourceName}."
+            return
         }
         scope.launch {
             busy = true
@@ -288,7 +274,7 @@ fun SourceBrowseScreen(
             var imageFetchStageRecorded = false
             var nativeReaderStageRecorded = false
             try {
-                val pageItems = provider!!.pages(chapter.id).filter {
+                val pageItems = adapter.pages(chapter.id).filter {
                     it.url.isNotBlank() && it.url.startsWith("https://", ignoreCase = true)
                 }
                 recordStage(manga.sourceId, SourceVerificationStage.PAGES, pageItems.isNotEmpty(),
@@ -320,12 +306,7 @@ fun SourceBrowseScreen(
                 if (!pagesStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.PAGES, false, failure.message)
                 if (!imageFetchStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.IMAGE_FETCH, false, failure.message)
                 if (!nativeReaderStageRecorded) recordStage(manga.sourceId, SourceVerificationStage.NATIVE_READER, false, failure.message)
-                val reason = failure.message ?: "Could not open this chapter."
-                if (SourceReaderPolicy.inAppUrl(chapterAddress, sourceUrl) != null) {
-                    openWebChapter(manga, chapter, "Native page loading failed ($reason). Opened the chapter in the in-app source reader.")
-                } else {
-                    message = reason
-                }
+                message = failure.message ?: "Could not open this chapter."
             } finally { busy = false }
         }
     }
@@ -348,7 +329,7 @@ fun SourceBrowseScreen(
                 val manga = detail ?: selectedManga!!
                 val detailSource = allEntries.firstOrNull { it.id == manga.sourceId }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
-                    SourceCover(manga, detailSource?.url, Modifier.size(112.dp, 152.dp).clip(RoundedCornerShape(8.dp)))
+                    MangaCover(manga, detailSource?.url, Modifier.size(112.dp, 152.dp).clip(RoundedCornerShape(8.dp)))
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(manga.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -363,10 +344,10 @@ fun SourceBrowseScreen(
                 if (manga.genres.isNotEmpty()) Text(manga.genres.joinToString(" · "), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
                 if (manga.description.isNotBlank()) Text(plainText(manga.description), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseMuted, maxLines = 6)
                 if (detailSource?.canAttemptReading == true && !detailSource.canReadChapters) {
-                    Text("Experimental native reader: this source has not passed all verification stages yet. Opening a chapter will test it safely; failures fall back to the in-app source reader.",
+                    Text("Experimental native reader: this adapter can fetch chapter images, but the source has not passed every verification stage. Failures stay in Shirowa and show a clear message.",
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Color(0xFFE0B66D), style = MaterialTheme.typography.bodySmall)
                 } else if (chapters.isNotEmpty()) {
-                    Text("In-app source reader: this source renders its chapter inside Shirowa when native page extraction is unavailable.",
+                    Text("Chapters are fetched by Shirowa's native adapter and rendered in the native reader.",
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = BrowseMuted, style = MaterialTheme.typography.bodySmall)
                 }
                 Text("Chapters (${chapters.size})", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold)
@@ -378,13 +359,6 @@ fun SourceBrowseScreen(
                         color = BrowseMuted,
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    val sourceHome = detailSource?.url?.takeIf { SourceReaderPolicy.inAppUrl(it, it) != null }
-                    if (sourceHome != null) {
-                        TextButton(onClick = {
-                            onOpenWebChapter(WebReaderTarget(manga.title, sourceHome, sourceHome, manga.sourceName))
-                            message = "Opened ${manga.sourceName} in the in-app source reader. Choose a chapter there to keep reading inside Shirowa."
-                        }) { Icon(Icons.Default.Public, null); Spacer(Modifier.width(6.dp)); Text("Open source in reader") }
-                    }
                 }
                 LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chapters, key = { it.id }) { chapter ->
@@ -395,19 +369,17 @@ fun SourceBrowseScreen(
                             sourceEntry?.url ?: manga.sourceUrl
                         )
                         Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp))
-                            .clickable(enabled = !busy && mode != SourceReaderPolicy.Mode.NONE) {
-                                if (mode == SourceReaderPolicy.Mode.NATIVE) readChapter(manga, chapter)
-                                else openWebChapter(manga, chapter)
+                            .clickable(enabled = !busy && mode == SourceReaderPolicy.Mode.NATIVE) {
+                                readChapter(manga, chapter)
                             }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(chapter.name, fontWeight = FontWeight.Medium)
                                 chapter.language?.takeIf { it.isNotBlank() }?.let { Text(it, color = BrowseMuted, style = MaterialTheme.typography.labelSmall) }
                             }
                             when {
-                                mode == SourceReaderPolicy.Mode.NONE -> Icon(Icons.Default.Lock, "No in-app reader for this chapter", tint = BrowseMuted)
-                                mode == SourceReaderPolicy.Mode.WEB_VIEW -> Icon(Icons.Default.Public, "Open in the in-app source reader", tint = BrowseAccent)
-                                sourceEntry?.canReadChapters == true -> Icon(Icons.Default.PlayArrow, "Verified reader", tint = BrowseAccent)
-                                else -> Icon(Icons.Default.PlayArrow, "Try experimental reader", tint = Color(0xFFE0B66D))
+                                mode == SourceReaderPolicy.Mode.NONE -> Icon(Icons.Default.Lock, "No native reader for this chapter", tint = BrowseMuted)
+                                sourceEntry?.canReadChapters == true -> Icon(Icons.Default.PlayArrow, "Verified native reader", tint = BrowseAccent)
+                                else -> Icon(Icons.Default.PlayArrow, "Try experimental native reader", tint = Color(0xFFE0B66D))
                             }
                         }
                     }
@@ -460,14 +432,9 @@ fun SourceBrowseScreen(
                         items(visible, key = { it.id }) { entry ->
                             val providerAvailable = providers.any { it.id == entry.id }
                             Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).clickable {
-                                    selectedProvider = providers.firstOrNull { it.id == entry.id }
-                                    selectedEntry = entry
-                                    recommended = null
-                                    showingDirectory = false
-                                    message = null
-                                    loadRecommended(entry)
-                                }.padding(vertical = 5.dp)) {
+                                SourceIcon(entry, Modifier.size(42.dp).clip(CircleShape).clickable { openSource(entry) })
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f).clickable { openSource(entry) }.padding(vertical = 5.dp)) {
                                     Text(entry.name, fontWeight = FontWeight.Medium)
                                     Text(entry.statusLabel, color = when (entry.status) {
                                         SourceImplementationStatus.DEDICATED_API, SourceImplementationStatus.TESTED_NATIVE_PARSER -> BrowseAccent
@@ -512,11 +479,7 @@ fun SourceBrowseScreen(
                                         Text("Search", color = BrowseMuted, style = MaterialTheme.typography.labelSmall)
                                         Switch(checked = settings.isEnabled(entry.id), onCheckedChange = { settings.setEnabled(entry.id, it) })
                                     }
-                                    SourceReaderPolicy.inAppUrl(entry.url, entry.url) != null -> IconButton(onClick = {
-                                        onOpenWebChapter(WebReaderTarget(entry.name, entry.url, entry.url, entry.name))
-                                        message = "Opened ${entry.name} in the in-app source reader. Choose a chapter there to keep reading inside Shirowa."
-                                    }) { Icon(Icons.Default.Public, "Open source in the in-app reader", tint = BrowseAccent) }
-                                    else -> Icon(Icons.Default.Lock, "No safe HTTPS source URL", tint = BrowseMuted)
+                                    else -> Icon(Icons.Default.ChevronRight, "Open native recommendations", tint = BrowseMuted)
                                 }
                             }
                         }
@@ -577,7 +540,7 @@ fun SourceBrowseScreen(
                             message?.let { item(key = "message") { Text(it, color = BrowseMuted, style = MaterialTheme.typography.bodySmall) } }
                             items(results, key = { it.sourceId + it.id }) { manga ->
                                 Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).clickable { openManga(manga) }.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    SourceCover(manga, feedEntry?.url, Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)))
+                                    MangaCover(manga, feedEntry?.url, Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)))
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(manga.title, fontWeight = FontWeight.SemiBold)
@@ -596,42 +559,13 @@ fun SourceBrowseScreen(
     }
 }
 
-/** Cover requests carry browser-like headers because several CDNs reject bare image loads. */
-@Composable
-private fun SourceCover(
-    manga: MangaItem,
-    referer: String?,
-    modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
-) {
-    val context = LocalContext.current
-    val url = manga.coverUrl
-    if (url.isNullOrBlank()) {
-        Box(modifier.background(BrowsePanel, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-            Text(manga.title.take(1).uppercase(), color = BrowseAccent, fontWeight = FontWeight.Bold)
-        }
-        return
-    }
-    val request = remember<ImageRequest>(context, url, referer) {
-        ImageRequest.Builder(context)
-            .data(url)
-            .setHeader("User-Agent", SourceReaderPolicy.BROWSER_USER_AGENT)
-            .setHeader("Accept", SourceReaderPolicy.IMAGE_ACCEPT)
-            .setHeader("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
-            .apply { referer?.takeIf { it.isNotBlank() }?.let { setHeader("Referer", it) } }
-            .crossfade(true)
-            .build()
-    }
-    AsyncImage(model = request, contentDescription = "${manga.title} cover", modifier = modifier, contentScale = contentScale)
-}
-
 @Composable
 private fun RecommendedCard(manga: MangaItem, sourceUrl: String?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SourceCover(manga, sourceUrl, Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)))
+        MangaCover(manga, sourceUrl, Modifier.size(64.dp, 84.dp).clip(RoundedCornerShape(8.dp)))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(manga.title, fontWeight = FontWeight.SemiBold, maxLines = 2)

@@ -198,7 +198,8 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
         if (!sameSourceHost(url)) return null
         val title = anchor.text().trim().ifBlank { anchor.attr("title").trim() }
         if (title.isBlank()) return null
-        val image = firstImage(card, root, "img")
+        // Resolve relative cover paths against the card's own detail URL, not the site root.
+        val image = firstImage(card, url, "img")
         val summary = firstText(card, ".summary", ".excerpt", ".post-content_item", ".chapter-item")
         return MangaItem(url, title, summary, image, id, displayName, sourceUrl = url)
     }

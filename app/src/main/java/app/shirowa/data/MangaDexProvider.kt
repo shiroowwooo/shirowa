@@ -140,12 +140,20 @@ class MangaDexProvider : SourceProvider {
         val base = json.optString("baseUrl")
         val chapter = json.optJSONObject("chapter") ?: error("MangaDex returned no chapter data.")
         val hash = chapter.optString("hash")
-        val files = chapter.optJSONArray("data") ?: error("MangaDex returned no page list.")
+        // Prefer full-quality panels; fall back to the API's data-saver list when the
+        // full list is absent or empty. Both are native image URLs fetched with headers.
+        val fullFiles = chapter.optJSONArray("data")
+        val saverFiles = chapter.optJSONArray("dataSaver")
+        val (files, qualityPath) = when {
+            fullFiles != null && fullFiles.length() > 0 -> fullFiles to "data"
+            saverFiles != null && saverFiles.length() > 0 -> saverFiles to "data-saver"
+            else -> error("MangaDex returned no page list.")
+        }
         require(base.startsWith("https://") && hash.isNotBlank() && files.length() > 0) { "Invalid or empty MangaDex page response." }
         val pages = buildList { for (i in 0 until files.length()) {
             val file = files.optString(i)
             if (file.isNotBlank() && !file.contains("..") && !file.contains('/') && !file.contains(92.toChar())) {
-                val url = "$base/data/$hash/$file"
+                val url = "$base/$qualityPath/$hash/$file"
                 if (runCatching { URL(url).protocol == "https" && URL(url).host.isNotBlank() }.getOrDefault(false)) {
                     add(PageItem(url, i, "https://mangadex.org/"))
                 }

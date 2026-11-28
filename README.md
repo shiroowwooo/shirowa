@@ -144,11 +144,12 @@ See [SOURCE_VERIFICATION.md](SOURCE_VERIFICATION.md) for the evidence-based sour
 
 ## In-app chapter reading
 
-Every source that returns an HTTPS chapter URL can now be read inside Shirowa:
+Chapters are now opened directly inside Shirowa's native reader. There is no WebView and no external-browser path:
 
-- Safe, dedicated adapters (MangaDex and Asura Scans' public JSON API) try native page extraction and the built-in image reader first.
-- If native extraction is unavailable, unverified, blocked, or gated, the chapter automatically opens in a hardened embedded WebView restricted to that source's host. No external browser is launched.
-- Image downloads use per-page referers and browser-like headers. Official/catalog-only entries without a chapter adapter still remain unavailable.
+- Registered adapters (MangaDex, the Asura Scans public JSON API, and the shared HTML template) extract page image URLs natively, then download them with per-page referers and browser-like headers into the built-in image reader.
+- A chapter is tappable only when its source has both chapter-list and chapter-page capability and resolves to an HTTPS URL on the configured source host. Otherwise Shirowa shows a clear "no native adapter" message.
+- Curated/catalog-only cards open native title details, not a browser. Unverified HTML adapters can be tried on demand but are never auto-promoted without a complete verified session.
+- Source avatars use each site's own favicon and manhwa covers use source-aware headers with retry candidates and letter placeholders. Cover images are cached in memory and on disk by Coil.
 
 ## Workspace Memory (standalone developer tooling)
 

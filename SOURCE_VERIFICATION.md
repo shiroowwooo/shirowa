@@ -18,14 +18,14 @@ A failed stage is persisted as failed and prevents promotion. The Browse source 
 
 ## Reading access and safety
 
-Unverified HTML sources remain searchable and can show title/chapter metadata where their parser succeeds. Native page extraction/download is still only attempted for adapters with a safe-content filter (MangaDex and the Asura Scans API adapter, both filtered to safe titles). Generic HTML templates cannot reliably prove that an individual title or chapter is safe, so they are never promoted to native reading; instead their chapter links can be rendered by Shirowa's embedded WebView, restricted to the configured source host. Catalog-only and unavailable integrations with no chapter URL remain non-readable.
+Unverified HTML sources remain searchable and can show title/chapter metadata where their parser succeeds. A registered adapter with `CHAPTER_LIST` and `CHAPTER_PAGES` capability can be tried on demand through Shirowa's native page reader; no external browser or WebView is used. Generic HTML templates cannot reliably prove that an individual title or chapter is safe, so they are never auto-promoted to verified reading. Catalog-only and unavailable integrations with no chapter URL remain non-readable.
 
-A WebView fallback is not verification evidence: it records `NATIVE_READER` as failed with a "WebView fallback" note. This is intentional: a successful HTTP response or a generic CSS selector match is not enough to claim a source is safe or compatible.
+Only a real native handoff counts as `NATIVE_READER` evidence. A successful HTTP response or a generic CSS selector match is not enough to claim a source is safe or compatible, and promotion still requires the safe-content flag plus all verification stages.
 
 ## Current adapter notes
 
 - MangaDex: dedicated API adapter. Search and the chapter feed are restricted to the API's `safe` content rating. Details, paginated chapter feed, and At-Home page manifest are parsed by the native adapter. It remains unverified on a fresh install until a complete in-app chapter download and reader handoff passes.
-- Community/group HTML adapters: shared Madara/Themesia selector family with additional common card, chapter, lazy-image and `srcset` fallbacks. These remain unverified individually; a generic parser does not establish that every host uses the same template. Their chapters open in the embedded source reader instead of a locked native reader.
+- Community/group HTML adapters: shared Madara/Themesia selector family with additional common card, chapter, lazy-image and `srcset` fallbacks. These remain unverified individually; a generic parser does not establish that every host uses the same template. Their chapters can be tried in the native reader, but failures are reported in-app rather than routed to another renderer.
 - Asura Scans: dedicated JSON API adapter (`api.asurascans.com`) replaces the JS-rendered HTML template. Search/details/chapters/page manifests use the site's public endpoints, mature genres are filtered, and gated chapters are reported instead of bypassed. Native reading still requires an in-app end-to-end verification pass.
 - Official publisher services: no integration is invented where no permitted native API is registered.
 
@@ -55,14 +55,14 @@ Manually verify a safe MangaDex search result, details, chapter list, image down
 - Details and chapter loading are isolated so a details failure does not automatically prevent chapter lookup; malformed chapter entries are filtered before rendering.
 - Added JVM smoke checks for HTTPS URL normalization, chapter-number parsing, srcset selection, and chapter-label detection.
 
-**Verification boundary:** a shared parser improves compatibility but does not prove that every listed host uses the same template. No source is automatically promoted by this update. Each source still needs a real endpoint/search/details/chapter/page/image/native-reader pass. Official/catalog-only sources remain unavailable for chapter reading unless a documented, permitted reader integration exists. Generic sources without a reliable safe-content classification remain blocked from native chapter extraction.
+**Verification boundary:** a shared parser improves compatibility but does not prove that every listed host uses the same template. No source is automatically promoted by this update. Each source still needs a real endpoint/search/details/chapter/page/image/native-reader pass. Official/catalog-only sources remain unavailable for chapter reading unless a documented, permitted reader integration exists. Generic sources without a reliable safe-content classification are not promoted even when a native attempt succeeds.
 
-## Chapter-opening refactor
+## Native-only chapter opening (v1.9.0)
 
-- Added an embedded, hardened `WebView` source reader. It keeps navigation in-app, allows only HTTPS links on the configured source host, disables file/content access and mixed content, and reports HTTP/SSL/load failures instead of silently rendering a blank chapter.
-- Native extraction is attempted first for adapters with a safe-content filter. Any failure (unsupported template, no page URLs, blocked image host, gated chapter) falls back automatically to the in-app source reader, so a chapter link is never a dead end.
-- Unverified/custom HTML sources now open their chapters in the embedded source reader directly; they still never enter native extraction or get promoted.
-- Page downloads use the per-page referer reported by the adapter and browser-like image headers, rather than one chapter-wide referer. `srcset` selection now chooses the largest declared candidate instead of the last one.
+- Removed the embedded `WebView` source reader and its navigation state. Chapter URLs are still validated as HTTPS on the configured source host, but they are now consumed by native adapters rather than rendered as a web page.
+- A chapter row is enabled only when the source has both chapter-list and chapter-page capability. Failures (unsupported template, no page URLs, blocked image host, gated chapter) surface as a clear message in Browse; they do not fall back to a browser.
+- Unverified/custom HTML sources can be tried natively on demand; they are not promoted and remain labelled experimental.
+- Page downloads use the per-page referer reported by the adapter and browser-like image headers, rather than one chapter-wide referer. `srcset` selection chooses the largest declared candidate instead of the last one.
 - Added the Asura Scans public JSON API adapter because the redesigned site is client-rendered and cannot be parsed with server HTML selectors.
 - Restored the MangaDex chapter-feed `contentRating[]=safe` filter and made search failures visible instead of collapsing them into a generic "no results" message.
 - Added JVM smoke coverage for reader routing/URL policy and out-of-order `srcset` candidates.

@@ -33,6 +33,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -50,9 +51,8 @@ import coil.request.ImageRequest
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import app.shirowa.data.*
+import app.shirowa.ui.MangaCover
 import app.shirowa.ui.SourceBrowseScreen
-import app.shirowa.ui.SourceWebViewScreen
-import app.shirowa.ui.WebReaderTarget
 import app.shirowa.downloads.DownloadCheckpoint
 import app.shirowa.downloads.OfflineDownloadScheduler
 import app.shirowa.importer.ArchiveImporter
@@ -107,7 +107,6 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
     var downloadTarget by remember { mutableStateOf<LibraryItem?>(null) }
     var chapterImportTarget by remember { mutableStateOf<LibraryItem?>(null) }
     var requestedChapterId by remember { mutableStateOf<String?>(null) }
-    var webReader by remember { mutableStateOf<WebReaderTarget?>(null) }
     val library by repository.library().collectAsState(initial = emptyList())
     val history by repository.history().collectAsState(initial = emptyList())
     val downloads by repository.downloads().collectAsState(initial = emptyList())
@@ -187,10 +186,6 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
     )) {
         Surface(Modifier.fillMaxSize(), color = Ink) {
             when {
-                webReader != null -> SourceWebViewScreen(
-                    target = webReader!!,
-                    onBack = { webReader = null }
-                )
                 reading && selected != null -> ReaderScreen(
                     item = selected!!, initialChapterId = requestedChapterId,
                     repository = repository, preferences = preferences,
@@ -262,8 +257,7 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                                 selected = item
                                 requestedChapterId = chapterId
                                 reading = true
-                            },
-                            onOpenWebChapter = { target -> webReader = target }
+                            }
                         )
                         "History" -> HistoryScreen(history, Modifier.padding(padding), onSelect = { selected = it })
                         "Downloads" -> DownloadsScreen(
@@ -367,9 +361,12 @@ private fun LibraryScreen(items: List<LibraryItem>, modifier: Modifier, onSelect
 @Composable
 private fun LibraryRow(item: LibraryItem, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(58.dp, 76.dp).background(Color(0xFF343044), RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.MenuBook, null, tint = Accent, modifier = Modifier.size(28.dp))
-        }
+        MangaCover(
+            coverUrl = item.coverUrl,
+            title = item.title,
+            sourceUrl = item.sourceUrl,
+            modifier = Modifier.size(58.dp, 76.dp).clip(RoundedCornerShape(9.dp))
+        )
         Spacer(Modifier.width(14.dp)); Column(Modifier.weight(1f)) {
             Text(item.title, fontWeight = FontWeight.SemiBold)
             Text(item.lastReadChapter.ifBlank { item.latestChapter.ifBlank { "No chapters added" } }, color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -401,9 +398,13 @@ private fun DetailScreen(
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }; Text("TITLE DETAILS", color = Muted)
         }
-        Box(Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 20.dp).background(Color(0xFF302B40), RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.AutoStories, null, tint = Accent, modifier = Modifier.size(64.dp))
-        }
+        MangaCover(
+            coverUrl = item.coverUrl,
+            title = item.title,
+            sourceUrl = item.sourceUrl,
+            modifier = Modifier.fillMaxWidth().height(160.dp).padding(horizontal = 20.dp),
+            shape = RoundedCornerShape(20.dp)
+        )
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(22.dp)) {
             Text(item.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(item.sourceName, color = Accent); Spacer(Modifier.height(12.dp))
@@ -571,9 +572,12 @@ private fun HistoryScreen(items: List<LibraryItem>, modifier: Modifier, onSelect
                             .clickable { onSelect(item) }.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(Modifier.size(54.dp, 70.dp).background(Color(0xFF343044), RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.MenuBook, null, tint = Accent, modifier = Modifier.size(26.dp))
-                        }
+                        MangaCover(
+                            coverUrl = item.coverUrl,
+                            title = item.title,
+                            sourceUrl = item.sourceUrl,
+                            modifier = Modifier.size(54.dp, 70.dp).clip(RoundedCornerShape(9.dp))
+                        )
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.title, fontWeight = FontWeight.SemiBold)

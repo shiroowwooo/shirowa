@@ -9,7 +9,8 @@ directory = (ROOT / "app/src/main/java/app/shirowa/data/SourceDirectory.kt").rea
 browse = (ROOT / "app/src/main/java/app/shirowa/ui/SourceBrowseScreen.kt").read_text()
 registry = (ROOT / "app/src/main/java/app/shirowa/data/HtmlTemplateProvider.kt").read_text()
 reader_policy = (ROOT / "app/src/main/java/app/shirowa/data/SourceReaderPolicy.kt").read_text()
-web_view = (ROOT / "app/src/main/java/app/shirowa/ui/SourceWebViewScreen.kt").read_text()
+cover_policy = (ROOT / "app/src/main/java/app/shirowa/data/CoverImagePolicy.kt").read_text()
+cover_ui = (ROOT / "app/src/main/java/app/shirowa/ui/CoverImage.kt").read_text()
 main_activity = (ROOT / "app/src/main/java/app/shirowa/MainActivity.kt").read_text()
 downloader = (ROOT / "app/src/main/java/app/shirowa/importer/OfflinePageDownloader.kt").read_text()
 mangadex = (ROOT / "app/src/main/java/app/shirowa/data/MangaDexProvider.kt").read_text()
@@ -36,14 +37,16 @@ assert 'capabilityFilter' in browse
 assert 'pageItems.isNotEmpty()' in browse
 assert 'SourceVerificationStage.NATIVE_READER' in browse
 assert 'files.isNotEmpty()' in browse
-assert 'SourceReaderPolicy.Mode.WEB_VIEW' in browse
-assert 'onOpenWebChapter' in browse
-assert 'SourceReaderPolicy.inAppUrl(entry.url, entry.url)' in browse
-assert 'WebReaderTarget(entry.name, entry.url, entry.url, entry.name)' in browse
-assert 'enum class Mode { NATIVE, WEB_VIEW, NONE }' in reader_policy
-assert 'WebViewClient' in web_view and 'MIXED_CONTENT_NEVER_ALLOW' in web_view
-assert 'shouldOverrideUrlLoading' in web_view
-assert 'SourceWebViewScreen' in main_activity
+assert 'SourceReaderPolicy.Mode.NATIVE' in browse
+assert 'onOpenWebChapter' not in browse
+assert 'WebReaderTarget' not in browse
+assert 'No native chapter-page adapter' in browse
+assert 'enum class Mode { NATIVE, NONE }' in reader_policy
+assert 'SourceCapability.CHAPTER_PAGES !in entry.capabilities' in reader_policy
+assert not (ROOT / "app/src/main/java/app/shirowa/ui/SourceWebViewScreen.kt").exists()
+assert 'WebView' not in main_activity
+assert 'SourceWebViewScreen' not in main_activity
+assert 'MangaCover' in main_activity
 assert 'pages.map { it.referer }' in downloader
 assert 'contentRating[]=safe' in mangadex
 assert '$api/series/$slug/chapters/$chapterSlug' in asura
@@ -62,5 +65,11 @@ assert 'PullToRefreshBox' in browse
 assert 'RecommendationSkeleton' in browse
 assert 'SourceRecommendationCache' in browse
 assert 'isCuratedFallback' in browse
-assert 'setHeader("Referer", it)' in browse
+assert 'MangaCover(' in browse
+assert 'SourceIcon(' in browse
+assert 'setHeader("Referer", it)' in cover_ui
+assert 'memoryCachePolicy(CachePolicy.ENABLED)' in cover_ui
+assert 'diskCachePolicy(CachePolicy.ENABLED)' in cover_ui
+assert 'sourceIconCandidates' in cover_policy
+assert 'favicon.ico' in cover_policy
 print("Source registry capability profile smoke checks passed.")

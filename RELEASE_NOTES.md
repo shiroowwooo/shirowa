@@ -1,3 +1,17 @@
+# Shirowa v1.9.0
+
+## Native in-app chapter reader and refreshed covers
+- Removed the embedded `WebView` source screen and every route that opened a source, title, or chapter in it. Chapter URLs are still restricted to HTTPS on the configured source host, but are consumed by native adapters only.
+- Chapters now fetch page image lists through each adapter's native parser (MangaDex At-Home manifest with full/data-saver fallback, Asura public API, shared HTML lazy-image/script fallback), then download images with per-page referers and browser-like headers into Shirowa's native reader.
+- Chapter rows are enabled only for adapters with `CHAPTER_LIST` and `CHAPTER_PAGES` capability. Failures are reported in Browse; there is no external browser or web-page fallback.
+- Curated/catalog-only cards open native title details instead of a browser page. Unverified HTML adapters can be tried on demand but are never auto-promoted.
+- Added a shared cover policy: MangaDex thumbnails retry at 512/256 px, source favicons supply directory avatars, and all cover requests carry browser-like `User-Agent`, `Accept`, `Accept-Language`, and source `Referer` headers with memory/disk caching and letter fallbacks. Relative HTML card covers now resolve against the title URL.
+
+## Verification boundary
+- JVM smoke checks cover native reader routing, URL safety, cover URL normalization, all 99 curated source feeds, and the static registry profile. Android compilation and on-device chapter verification remain separate gates; no source is promoted by this release.
+
+---
+
 # Shirowa v1.8.0
 
 ## Recommended Manhwa on every source

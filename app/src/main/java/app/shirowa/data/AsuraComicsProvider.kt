@@ -14,8 +14,8 @@ import java.net.URLEncoder
  * The public site is JavaScript-rendered, so the generic HTML template parser cannot
  * see its chapter list or reader images. The site's own public JSON endpoints expose
  * both, so this adapter uses those instead of guessing CSS selectors. It never touches
- * login, premium gates, or access controls; locked chapters produce a clear error and
- * the browse UI can still open the chapter inside the embedded WebView.
+ * login, premium gates, or access controls; locked chapters produce a clear error instead
+ * of silently routing to another renderer.
  */
 class AsuraComicsProvider : SourceProvider {
     override val id = "asura-scans"

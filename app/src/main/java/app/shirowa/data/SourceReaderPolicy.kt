@@ -3,23 +3,29 @@ package app.shirowa.data
 import java.net.URI
 
 /**
- * Pure policy shared by the native page reader and the in-app source WebView.
+ * Pure policy for the native, in-app chapter reader.
  *
- * It deliberately has no Android dependencies so the routing and URL rules can be
- * exercised by the JVM smoke suite. Native extraction is still permission-gated;
- * the WebView path only mirrors a chapter URL that the source itself returned.
+ * It deliberately has no Android dependencies so routing and URL rules can be
+ * exercised by the JVM smoke suite. There is no external-browser or WebView
+ * branch: a chapter is either handed to Shirowa's native page reader or shown
+ * as unavailable with a clear reason.
  */
 object SourceReaderPolicy {
     const val BROWSER_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 Shirowa/1.7"
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 Shirowa/1.9"
     const val IMAGE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
     const val ACCEPT_LANGUAGE = "en-US,en;q=0.9"
     const val IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 
-    /** Reader selection for one chapter. WebView is the guaranteed in-app fallback. */
-    enum class Mode { NATIVE, WEB_VIEW, NONE }
+    /** Reader selection for one chapter on a native adapter. */
+    enum class Mode { NATIVE, NONE }
 
+    /**
+     * Native reading requires a registered adapter with both chapter-list and
+     * chapter-page capability, and an HTTPS chapter URL on the configured host.
+     * Catalog-only sources are never opened in an embedded or external browser.
+     */
     fun mode(
         entry: SourceEntry?,
         providerAvailable: Boolean,
@@ -27,17 +33,18 @@ object SourceReaderPolicy {
         sourceUrl: String?
     ): Mode {
         val safeUrl = inAppUrl(chapterUrl, sourceUrl) ?: return Mode.NONE
-        if (!providerAvailable) return Mode.WEB_VIEW
-        if (entry?.canAttemptReading == true) return Mode.NATIVE
-        // Unverified parsers may still yield a valid chapter URL. Let the site render it
-        // itself instead of pretending that native page extraction is available.
-        return if (safeUrl.isNotBlank()) Mode.WEB_VIEW else Mode.NONE
+        if (!providerAvailable || safeUrl.isBlank()) return Mode.NONE
+        if (entry == null || entry.mode == SourceMode.UNAVAILABLE) return Mode.NONE
+        if (SourceCapability.CHAPTER_LIST !in entry.capabilities) return Mode.NONE
+        if (SourceCapability.CHAPTER_PAGES !in entry.capabilities) return Mode.NONE
+        return Mode.NATIVE
     }
 
     /**
-     * Returns a normalized HTTPS chapter URL that may be loaded inside Shirowa.
-     * Navigation is restricted to the configured source host (or its subdomains),
-     * which prevents a hijacked chapter link from becoming an arbitrary in-app browser.
+     * Returns a normalized HTTPS chapter URL that may be resolved by a native
+     * adapter. Navigation is restricted to the configured source host (or its
+     * subdomains), which prevents a hijacked chapter link from redirecting the
+     * reader to an unrelated site.
      */
     fun inAppUrl(chapterUrl: String?, sourceUrl: String?): String? {
         val source = normalize(sourceUrl) ?: return null
@@ -55,7 +62,7 @@ object SourceReaderPolicy {
         return url
     }
 
-    /** Schemes that must never be handed to WebView or an external intent. */
+    /** Schemes that must never be handed to a reader or an external intent. */
     fun isBlockedUrl(raw: String?): Boolean {
         val value = raw?.trim().orEmpty()
         if (value.isEmpty()) return true
