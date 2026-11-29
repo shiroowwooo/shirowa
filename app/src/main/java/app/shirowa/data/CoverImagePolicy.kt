@@ -16,8 +16,16 @@ object CoverImagePolicy {
     fun normalize(raw: String?, base: String?): String? =
         raw?.takeIf { it.isNotBlank() }?.let { SourceParsing.normalizeHttpsUrl(it, base ?: "https://mangadex.org/") }
 
+    /** True for an app-local cover file (imported page / downloaded chapter page). */
+    fun isLocalFile(raw: String?): Boolean {
+        val value = raw?.trim().orEmpty()
+        return value.startsWith("/") || value.startsWith("file://", ignoreCase = true)
+    }
+
     /** Prefer a larger MangaDex thumbnail, but keep the adapter's URL as the final fallback. */
     fun mangaCandidates(raw: String?, sourceUrl: String?): List<String> {
+        // Local covers (imported pages, downloaded chapters) are not remote; pass through untouched.
+        if (isLocalFile(raw)) return listOf(raw!!.trim().removePrefix("file://").let { "file://$it" })
         val normalized = normalize(raw, sourceUrl) ?: return emptyList()
         val expanded = mangadexSize.matchEntire(normalized)?.let { match ->
             listOf("${match.groupValues[1]}.512.jpg", "${match.groupValues[1]}.256.jpg")

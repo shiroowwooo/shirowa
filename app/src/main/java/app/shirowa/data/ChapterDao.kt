@@ -30,4 +30,7 @@ interface ChapterDao {
 
     @Query("DELETE FROM chapters WHERE id = :chapterId")
     suspend fun delete(chapterId: String)
+
+    @Query("DELETE FROM chapters WHERE mangaId = :mangaId")
+    suspend fun deleteForManga(mangaId: String)
 }

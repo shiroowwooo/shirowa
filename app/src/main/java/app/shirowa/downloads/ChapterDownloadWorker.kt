@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
-import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -14,12 +13,8 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import app.shirowa.data.ChapterEntity
 import app.shirowa.data.DownloadStatus
-import app.shirowa.data.MIGRATION_1_2
-import app.shirowa.data.MIGRATION_2_3
-import app.shirowa.data.MIGRATION_3_4
-import app.shirowa.data.MIGRATION_4_5
-import app.shirowa.data.MIGRATION_5_6
 import app.shirowa.data.ShirowaDatabase
+import app.shirowa.data.ShirowaDatabaseProvider
 import app.shirowa.importer.OfflinePageDownloader
 import app.shirowa.storage.DownloadStorageLifecycle
 import kotlinx.coroutines.CancellationException
@@ -34,9 +29,7 @@ class ChapterDownloadWorker(
 
     override suspend fun doWork(): Result {
         val downloadId = inputData.getString(KEY_DOWNLOAD_ID) ?: return Result.failure()
-        val db = Room.databaseBuilder(applicationContext, ShirowaDatabase::class.java, "shirowa.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-            .build()
+        val db = ShirowaDatabaseProvider.getInstance(applicationContext)
         try {
             val task = db.downloadDao().get(downloadId) ?: return Result.failure()
             if (task.status == DownloadStatus.COMPLETED) return Result.success()
@@ -76,7 +69,10 @@ class ChapterDownloadWorker(
             return Result.success()
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
-                db.downloadDao().setStatus(downloadId, DownloadStatus.PAUSED, "Paused. Resume to continue.")
+                val current = db.downloadDao().get(downloadId)?.status
+                if (current != DownloadStatus.CANCELLED && current != DownloadStatus.COMPLETED) {
+                    db.downloadDao().setStatus(downloadId, DownloadStatus.PAUSED, "Paused. Resume to continue.")
+                }
             }
             throw cancelled
         } catch (io: IOException) {
@@ -96,17 +92,16 @@ class ChapterDownloadWorker(
             )
             return Result.failure()
         } finally {
-            db.close()
+            // Shared singleton instance; lifecycle is managed by ShirowaDatabase.
         }
     }
 
     private fun foregroundInfo(downloadId: String, title: String, chapter: String, completed: Int, total: Int): ForegroundInfo {
         val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Chapter downloads", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+        // minSdk 26 always has notification channels.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Chapter downloads", NotificationManager.IMPORTANCE_LOW)
+        )
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Downloading $title")

@@ -28,6 +28,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,7 +45,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.room.Room
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
@@ -91,8 +92,7 @@ private val Muted = Color(0xFF9A9BA8)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val db = Room.databaseBuilder(applicationContext, ShirowaDatabase::class.java, "shirowa.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
+        val db = ShirowaDatabaseProvider.getInstance(applicationContext)
         val repository = LibraryRepository(db)
         setContent { ShirowaApp(repository, ReaderPreferences(applicationContext)) }
     }
@@ -179,6 +179,11 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
         }
     }
 
+    androidx.activity.compose.BackHandler(enabled = reading || selected != null) {
+        if (reading) reading = false
+        else selected = null
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(
         background = Ink, surface = Panel, primary = Accent,
         onBackground = Color.White, onSurface = Color.White,
@@ -225,6 +230,22 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                         val item = selected!!
                         scope.launch { repository.favorite(item.id, !item.isFavorite) }
                         selected = item.copy(isFavorite = !item.isFavorite)
+                    },
+                    onDeleteManga = {
+                        val current = selected!!
+                        scope.launch {
+                            val chapters = repository.getChapters(current.id)
+                            repository.deleteManga(current)
+                            app.shirowa.storage.ChapterFileStore.deleteManga(context.filesDir, current.id)
+                            // Clean any orphaned download payloads for this title.
+                            downloads.filter { it.mangaId == current.id }.forEach { task ->
+                                OfflineDownloadScheduler.cancel(context, task.id)
+                                app.shirowa.storage.ChapterFileStore.deleteDownload(context.filesDir, task.id)
+                            }
+                            chapters.forEach { app.shirowa.storage.ChapterFileStore.delete(context.filesDir, it) }
+                            selected = null
+                            notice = "Deleted ${current.title}"
+                        }
                     }
                 )
                 else -> Scaffold(
@@ -266,6 +287,12 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                             onPause = { id ->
                                 OfflineDownloadScheduler.pause(context, id)
                                 scope.launch { repository.pauseDownload(id) }
+                            },
+                            onCancel = { id ->
+                                scope.launch {
+                                    repository.cancelDownload(id)
+                                    OfflineDownloadScheduler.cancel(context, id)
+                                }
                             },
                             onRetry = { task ->
                                 scope.launch {
@@ -386,9 +413,11 @@ private fun DetailScreen(
     onAddChapter: () -> Unit,
     onDownload: () -> Unit,
     onDeleteChapter: (ChapterEntity) -> Unit,
-    onFavorite: () -> Unit
+    onFavorite: () -> Unit,
+    onDeleteManga: () -> Unit
 ) {
     var pendingDelete by remember(item.id) { mutableStateOf<ChapterEntity?>(null) }
+    var confirmDeleteManga by remember(item.id) { mutableStateOf(false) }
     val orderedChapters = remember(chapters) {
         chapters.sortedWith { a, b -> ArchiveEntrySafety.compareNatural(a.name, b.name) }
     }
@@ -396,7 +425,7 @@ private fun DetailScreen(
         (item.lastReadChapterId.isBlank() && item.lastReadChapter.isNotBlank() && orderedChapters.any { it.name == item.lastReadChapter })
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") }; Text("TITLE DETAILS", color = Muted)
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }; Text("TITLE DETAILS", color = Muted)
         }
         MangaCover(
             coverUrl = item.coverUrl,
@@ -416,6 +445,7 @@ private fun DetailScreen(
                 }
                 OutlinedButton(onClick = onDownload) { Icon(Icons.Default.Download, null); Text("  Download") }
                 OutlinedButton(onClick = onFavorite) { Icon(if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null) }
+                OutlinedButton(onClick = { confirmDeleteManga = true }) { Icon(Icons.Default.DeleteOutline, "Delete title", tint = MaterialTheme.colorScheme.error) }
             }
             Spacer(Modifier.height(22.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -437,7 +467,7 @@ private fun DetailScreen(
                         Text("Page ${progress.pageNumber} / $pageCount · ${progress.percent}%", color = Muted, style = MaterialTheme.typography.labelSmall)
                         if (pageCount > 0) {
                             LinearProgressIndicator(
-                                progress = progress.fraction,
+                                progress = { progress.fraction },
                                 modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
                                 trackColor = Color(0xFF343642)
                             )
@@ -450,6 +480,15 @@ private fun DetailScreen(
                 }
             }
         }
+    }
+    if (confirmDeleteManga) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteManga = false },
+            title = { Text("Delete title?") },
+            text = { Text("\"${item.title}\" and all its chapters, pages, and downloads will be removed from this device. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { confirmDeleteManga = false; onDeleteManga() }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDeleteManga = false }) { Text("Cancel") } }
+        )
     }
     pendingDelete?.let { chapter ->
         AlertDialog(
@@ -520,6 +559,12 @@ private fun DownloadDialog(
                         queueing = true
                         status = null
                         scope.launch {
+                            // Duplicate-download prevention: don't queue a chapter already active.
+                            repository.findActiveDownload(item.id, cleanName)?.let {
+                                status = "This chapter is already downloading or queued."
+                                queueing = false
+                                return@launch
+                            }
                             val id = UUID.randomUUID().toString()
                             try {
                                 val task = DownloadEntity(
@@ -603,6 +648,7 @@ private fun DownloadsScreen(
     downloads: List<DownloadEntity>,
     modifier: Modifier,
     onPause: (String) -> Unit,
+    onCancel: (String) -> Unit,
     onRetry: (DownloadEntity) -> Unit,
     onDelete: (DownloadEntity) -> Unit
 ) {
@@ -642,6 +688,7 @@ private fun DownloadsScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             if (task.status == DownloadStatus.RUNNING || task.status == DownloadStatus.QUEUED) {
                                 TextButton(onClick = { onPause(task.id) }) { Text("Pause") }
+                                TextButton(onClick = { onCancel(task.id) }) { Text("Cancel") }
                             }
                             if (task.status == DownloadStatus.PAUSED || task.status == DownloadStatus.FAILED || task.status == DownloadStatus.CANCELLED) {
                                 TextButton(onClick = { onRetry(task) }) { Text(if (task.status == DownloadStatus.FAILED) "Retry" else "Resume") }
@@ -660,7 +707,7 @@ private fun SettingsScreen(modifier: Modifier, preferences: ReaderPreferences, o
     val settings by preferences.settings.collectAsState(initial = ReaderSettings())
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var pageSpacing by remember(settings.pageSpacingDp) { mutableStateOf(settings.pageSpacingDp.toFloat()) }
+    var pageSpacing by remember(settings.pageSpacingDp) { mutableFloatStateOf(settings.pageSpacingDp.toFloat()) }
     var storageUsage by remember { mutableStateOf<StorageUsageSummary?>(null) }
     var refreshingStorage by remember { mutableStateOf(false) }
     var storageError by remember { mutableStateOf<String?>(null) }
@@ -767,7 +814,13 @@ private fun SettingsScreen(modifier: Modifier, preferences: ReaderPreferences, o
                 storageError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         }
-        Text("Shirowa · 1.5.0", color = Muted, modifier = Modifier.padding(20.dp))
+        val appVersion = remember(context) {
+            try {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+            } catch (_: Exception) { "unknown" }
+        }
+        Text("Shirowa · $appVersion", color = Muted, modifier = Modifier.padding(20.dp))
     }
 }
 
@@ -1079,10 +1132,22 @@ private fun ReaderScreen(
         else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
+    fun currentPageIndex(): Int =
+        listState.firstVisibleItemIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+
+    androidx.activity.compose.BackHandler(enabled = true) {
+        scope.launch {
+            chapter?.let {
+                repository.recordReadingProgress(item.id, it.id, it.name, currentPageIndex())
+            }
+            onBack()
+        }
+    }
+
     fun switchChapter(target: ChapterEntity) {
         scope.launch {
             chapter?.let {
-                repository.recordReadingProgress(item.id, it.id, it.name, listState.firstVisibleItemIndex)
+                repository.recordReadingProgress(item.id, it.id, it.name, currentPageIndex())
             }
             selectedChapterId = target.id
         }
@@ -1110,7 +1175,7 @@ private fun ReaderScreen(
             IconButton(onClick = {
                 scope.launch {
                     chapter?.let {
-                        repository.recordReadingProgress(item.id, it.id, it.name, listState.firstVisibleItemIndex)
+                        repository.recordReadingProgress(item.id, it.id, it.name, currentPageIndex())
                     }
                     onBack()
                 }
@@ -1120,7 +1185,7 @@ private fun ReaderScreen(
                 Text(chapter?.name ?: "No chapter", color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
             IconButton(onClick = { showChapterPicker = true }, enabled = chapters.isNotEmpty()) {
-                Icon(Icons.Default.List, contentDescription = "Choose chapter")
+                Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Choose chapter")
             }
         }
         if (chapter == null || pages.isEmpty()) {
@@ -1153,7 +1218,7 @@ private fun ReaderScreen(
                         path = path,
                         imageLoader = imageLoader,
                         modifier = Modifier.fillParentMaxWidth().fillMaxHeight(),
-                        contentScale = ContentScale.Fit
+                        contentScale = if (settings.fitWidth) ContentScale.FillWidth else ContentScale.Fit
                     )
                 }
             }
@@ -1234,7 +1299,7 @@ private fun ReaderScreen(
                             )
                             if (candidatePages > 0) {
                                 LinearProgressIndicator(
-                                    progress = candidateProgress.fraction,
+                                    progress = { candidateProgress.fraction },
                                     modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
                                     trackColor = Color(0xFF343642)
                                 )

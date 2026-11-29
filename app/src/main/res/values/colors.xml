@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="shirowa_background">#101116</color>
+    <color name="shirowa_panel">#1A1C24</color>
+    <color name="shirowa_accent">#B69CFF</color>
+    <color name="ic_launcher_background">#101116</color>
+</resources>

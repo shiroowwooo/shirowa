@@ -28,6 +28,11 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 
+private fun coverData(url: String): Any =
+    if (url.startsWith("file://")) java.io.File(url.removePrefix("file://"))
+    else if (url.startsWith("/")) java.io.File(url)
+    else url
+
 private val CoverBackground = Color(0xFF2B2E39)
 private val CoverForeground = Color(0xFFB69CFF)
 
@@ -103,7 +108,7 @@ private fun ResilientCover(
             val url = candidates[attempt.coerceAtMost(candidates.lastIndex)]
             val request = remember(context, url, referer) {
                 ImageRequest.Builder(context)
-                    .data(url)
+                    .data(coverData(url))
                     .setHeader("User-Agent", SourceReaderPolicy.BROWSER_USER_AGENT)
                     .setHeader("Accept", SourceReaderPolicy.IMAGE_ACCEPT)
                     .setHeader("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)

@@ -164,24 +164,43 @@ class MangaDexProvider : SourceProvider {
     }
 
     private fun getJson(address: String): JSONObject {
-        val connection = (URL(address).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 12_000
-            readTimeout = 20_000
-            // MangaDex redirects browser-like UAs to a challenge page; its API requires
-            // an explicit client UA. Referer/language still mirror a normal browser.
-            setRequestProperty("User-Agent", "Shirowa/1.6 (Android native source adapter)")
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
-            setRequestProperty("Referer", "https://mangadex.org/")
+        var lastFailure: Exception? = null
+        // Respond to rate limiting responsibly: honor Retry-After, bounded retries only.
+        repeat(MAX_RETRIES + 1) { attempt ->
+            val connection = (URL(address).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 20_000
+                // MangaDex redirects browser-like UAs to a challenge page; its API requires
+                // an explicit client UA. Referer/language still mirror a normal browser.
+                setRequestProperty("User-Agent", "Shirowa/1.6 (Android native source adapter)")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Accept-Language", SourceReaderPolicy.ACCEPT_LANGUAGE)
+                setRequestProperty("Referer", "https://mangadex.org/")
+            }
+            try {
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code == 429 || code in 500..599) {
+                    lastFailure = IllegalStateException("MangaDex API returned HTTP $code")
+                    if (attempt < MAX_RETRIES) {
+                        val retryAfter = connection.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(1, 8) ?: (attempt + 1L)
+                        Thread.sleep(retryAfter * 1000L)
+                        return@repeat
+                    }
+                    error("MangaDex API returned HTTP $code")
+                }
+                if (code !in 200..299) error("MangaDex API returned HTTP $code")
+                require(body.isNotBlank()) { "MangaDex API returned an empty response." }
+                return JSONObject(body)
+            } catch (failure: Exception) {
+                lastFailure = failure
+                if (attempt >= MAX_RETRIES) throw failure
+            } finally { connection.disconnect() }
         }
-        try {
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) error("MangaDex API returned HTTP $code")
-            require(body.isNotBlank()) { "MangaDex API returned an empty response." }
-            return JSONObject(body)
-        } finally { connection.disconnect() }
+        throw lastFailure ?: IllegalStateException("MangaDex API request failed.")
     }
+
+    private companion object { const val MAX_RETRIES = 2 }
 }

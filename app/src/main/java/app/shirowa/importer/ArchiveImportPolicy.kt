@@ -18,6 +18,12 @@ internal object ArchiveImportPolicy {
         require(it == "cbz" || it == "cbr") { "Choose a .cbz or .cbr archive." }
     }
 
+    /** Canonical container kind used to pick the extractor. CBZ is ZIP; CBR is RAR. */
+    fun archiveKind(extension: String): String = when (extension.lowercase()) {
+        "cbr" -> "rar"
+        else -> "zip"
+    }
+
 
     fun isSupportedImage(name: String, allowAvif: Boolean): Boolean {
         val extension = name.substringAfterLast('.', "").lowercase()

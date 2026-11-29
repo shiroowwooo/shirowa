@@ -44,6 +44,18 @@ class LibraryRepository(private val database: ShirowaDatabase) {
     }
 
     suspend fun remove(item: LibraryItem) = libraryDao.delete(item)
+
+    /** Deletes a title, all of its chapters, and any download records in one transaction. */
+    suspend fun deleteManga(item: LibraryItem) {
+        database.withTransaction {
+            for (chapter in chapterDao.getForManga(item.id)) {
+                downloadDao.delete(chapter.id)
+            }
+            chapterDao.deleteForManga(item.id)
+            downloadDao.deleteForManga(item.id)
+            libraryDao.delete(item)
+        }
+    }
     suspend fun favorite(id: String, value: Boolean) = libraryDao.setFavorite(id, value)
     /** Atomically persists the chapter page and updates the title's most-recent reading time. */
     suspend fun recordReadingProgress(id: String, chapterId: String, chapterName: String, page: Int) {
@@ -54,9 +66,11 @@ class LibraryRepository(private val database: ShirowaDatabase) {
     }
     fun downloads(): Flow<List<DownloadEntity>> = downloadDao.observeAll()
     suspend fun addDownload(download: DownloadEntity) = downloadDao.upsert(download)
+    suspend fun findActiveDownload(mangaId: String, chapterName: String) = downloadDao.findActive(mangaId, chapterName)
     suspend fun getDownload(id: String) = downloadDao.get(id)
     suspend fun setDownloadStatus(id: String, status: String, error: String = "") = downloadDao.setStatus(id, status, error)
     suspend fun pauseDownload(id: String) = downloadDao.pauseIfActive(id)
+    suspend fun cancelDownload(id: String) = downloadDao.setStatus(id, DownloadStatus.CANCELLED, "Cancelled.", System.currentTimeMillis())
     suspend fun downloadProgress(id: String, completed: Int, total: Int) = downloadDao.updateProgress(id, completed, total)
     suspend fun deleteDownload(id: String) = downloadDao.delete(id)
     suspend fun deleteChapterAndUpdateManga(mangaId: String, chapterId: String, chapterName: String) {

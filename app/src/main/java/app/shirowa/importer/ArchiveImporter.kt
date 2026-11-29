@@ -29,7 +29,8 @@ class ArchiveImporter(private val resolver: ContentResolver, private val filesDi
                 title = title,
                 description = "Imported from local $extension archive.",
                 sourceName = "Local archive",
-                latestChapter = title
+                latestChapter = title,
+                coverUrl = chapter.pages().firstOrNull().orEmpty()
             )
             manga to chapter
         } catch (failure: Throwable) {
@@ -80,7 +81,7 @@ class ArchiveImporter(private val resolver: ContentResolver, private val filesDi
             } ?: error("Cannot open the selected file.")
             require(copiedBytes > 0L) { "The selected archive is empty." }
 
-            val pageFiles = if (extension == "cbz") {
+            val pageFiles = if (ArchiveImportPolicy.archiveKind(extension) == "zip") {
                 ZipPageExtractor.extract(archiveFile, pageDirectory, Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) { file, page ->
                     ImagePageValidator.validate(file, page)
                 }

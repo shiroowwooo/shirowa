@@ -32,12 +32,14 @@ internal object TallImageRegionDecoder {
         return TallImageBounds(options.outWidth, options.outHeight, options.outMimeType, animated)
     }
 
+
     fun decodeRegion(path: String, region: TallImageTileRegion, sampleSize: Int): Bitmap {
         require(sampleSize > 0 && sampleSize and (sampleSize - 1) == 0) {
             "Sample size must be a positive power of two."
         }
         val file = File(path)
         require(file.isFile && file.canRead()) { "The page file is missing or unreadable." }
+        // Deprecated-but-correct: Android opens and retains its own seekable fd for region decoding.
         val decoder = BitmapRegionDecoder.newInstance(file.absolutePath, false)
             ?: throw IllegalArgumentException("This image format does not support region decoding.")
         try {

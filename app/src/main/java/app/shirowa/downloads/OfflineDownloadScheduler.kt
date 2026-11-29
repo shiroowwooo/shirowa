@@ -35,5 +35,8 @@ object OfflineDownloadScheduler {
         WorkManager.getInstance(context.applicationContext).cancelUniqueWork(uniqueName(downloadId))
     }
 
-    fun cancel(context: Context, downloadId: String) = pause(context, downloadId)
+    /** Stops work without resuming later; status is recorded as CANCELLED by the caller. */
+    fun cancel(context: Context, downloadId: String) {
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(uniqueName(downloadId))
+    }
 }

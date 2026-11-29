@@ -93,7 +93,7 @@ object SourceDirectory {
         community("MangaFire", "https://mangafire.to/"); community("MangaReader", "https://mangareader.to/")
         community("MangaBuddy", "https://mangabuddy.com/"); community("MangaKakalot", "https://mangakakalot.com/")
         community("MangaSee", "https://mangasee123.com/"); community("Bato.to", "https://bato.to/")
-        community("Comick", "https://comick.io/"); community("MangaKatana", "https://mangakatana.com/")
+        community("ComicK", "https://comick.io/"); community("WeebCentral", "https://weebcentral.com/"); community("MangaKatana", "https://mangakatana.com/")
         community("MangaNato", "https://manganato.com/"); community("MangaReader.to", "https://mangareader.to/")
         community("MangaOwl", "https://mangaowl.net/"); community("MangaHere", "https://www.mangahere.cc/")
         community("KissManga", "https://kissmanga.com/"); community("MangaTown", "https://www.mangatown.com/")

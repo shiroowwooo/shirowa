@@ -2,19 +2,20 @@ package app.shirowa.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.net.URI
 
 class SourceSettings(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("source_directory", Context.MODE_PRIVATE)
     fun isEnabled(id: String): Boolean = prefs.getBoolean("enabled:$id", id == "mangadex")
-    fun setEnabled(id: String, enabled: Boolean) { prefs.edit().putBoolean("enabled:$id", enabled).apply() }
+    fun setEnabled(id: String, enabled: Boolean) { prefs.edit { putBoolean("enabled:$id", enabled) } }
 
     fun recordVerificationStage(id: String, stage: SourceVerificationStage, passed: Boolean, note: String? = null) {
-        prefs.edit()
-            .putBoolean("verification:$id:${stage.name}", passed)
-            .putLong("verification:$id:last_checked", System.currentTimeMillis())
-            .putString("verification:$id:note", note?.take(240).orEmpty())
-            .apply()
+        prefs.edit {
+            putBoolean("verification:$id:${stage.name}", passed)
+            putLong("verification:$id:last_checked", System.currentTimeMillis())
+            putString("verification:$id:note", note?.take(240).orEmpty())
+        }
     }
 
     fun verificationSnapshot(id: String): SourceVerificationSnapshot {
@@ -60,7 +61,7 @@ class SourceSettings(context: Context) {
         val set = prefs.getStringSet("custom_sources", emptySet()).orEmpty().toMutableSet()
         if (set.any { it.substringBefore('|').equals(url, true) }) return true
         set.add("$url|${host}")
-        prefs.edit().putStringSet("custom_sources", set).apply()
+        prefs.edit { putStringSet("custom_sources", set) }
         return true
     }
 }

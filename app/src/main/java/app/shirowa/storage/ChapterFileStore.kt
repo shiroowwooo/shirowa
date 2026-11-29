@@ -22,6 +22,18 @@ object ChapterFileStore {
         return chapterRoot.deleteRecursively()
     }
 
+
+    /** Deletes an entire imported title directory beneath Shirowa's own library root. */
+    fun deleteManga(filesDir: File, mangaId: String): Boolean {
+        if (!mangaId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) return false
+        val appRoot = filesDir.canonicalFile
+        val libraryRoot = File(appRoot, "library").canonicalFile
+        if (!libraryRoot.isStrictChildOf(appRoot)) return false
+        val mangaRoot = File(libraryRoot, mangaId).canonicalFile
+        if (!mangaRoot.isStrictChildOf(libraryRoot)) return false
+        return !mangaRoot.exists() || mangaRoot.deleteRecursively()
+    }
+
     fun deleteDownload(filesDir: File, downloadId: String): Boolean {
         if (!downloadId.matches(Regex("[A-Za-z0-9_-]{1,80}"))) return false
         val appRoot = filesDir.canonicalFile

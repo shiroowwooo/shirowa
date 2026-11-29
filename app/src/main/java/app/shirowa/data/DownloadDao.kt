@@ -26,6 +26,12 @@ interface DownloadDao {
     @Query("UPDATE downloads SET completedPages = :completed, totalPages = :total, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateProgress(id: String, completed: Int, total: Int, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM downloads WHERE mangaId = :mangaId AND chapterName = :chapterName AND status IN ('QUEUED','RUNNING') LIMIT 1")
+    suspend fun findActive(mangaId: String, chapterName: String): DownloadEntity?
+
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun delete(id: String)
+
+    @Query("DELETE FROM downloads WHERE mangaId = :mangaId")
+    suspend fun deleteForManga(mangaId: String)
 }
