@@ -27,15 +27,16 @@ class AsuraComicsProvider : SourceProvider {
     private val publicPathPattern = Regex("/comics/[A-Za-z0-9._-]{1,160}")
     private val adultPattern = Regex("(?i)\\b(hentai|porn(?:ographic)?|adult|nsfw|18\\+)\\b")
 
-    override suspend fun search(query: String): List<MangaItem> = withContext(Dispatchers.IO) {
+    override suspend fun search(query: String, page: Int): List<MangaItem> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "Enter a title to search." }
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        parseSeries(getJson("$api/search?q=$encoded"))
+        val safePage = page.coerceAtLeast(1)
+        parseSeries(getJson("$api/search?q=$encoded&page=$safePage"))
     }
 
     /** The site's own popular ranking; fit for the Recommended Manhwa landing feed. */
-    override suspend fun recommended(): List<MangaItem> = withContext(Dispatchers.IO) {
-        parseSeries(getJson("$api/series?sort=popular"))
+    override suspend fun recommended(page: Int): List<MangaItem> = withContext(Dispatchers.IO) {
+        parseSeries(getJson("$api/series?sort=popular&page=${page.coerceAtLeast(1)}"))
     }
 
     private fun parseSeries(json: JSONObject): List<MangaItem> {

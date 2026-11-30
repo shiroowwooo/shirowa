@@ -9,13 +9,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,7 +38,8 @@ private val BrowseMuted = Color(0xFF9A9BA8)
 fun SourceBrowseScreen(
     repository: LibraryRepository,
     modifier: Modifier = Modifier,
-    onReadChapter: (LibraryItem, String) -> Unit
+    onReadChapter: (LibraryItem, String) -> Unit,
+    onOpenOnlineReader: ((LibraryItem, String) -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember { SourceSettings(context) }
@@ -65,6 +65,8 @@ fun SourceBrowseScreen(
     var detail by remember { mutableStateOf<MangaItem?>(null) }
     var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
     var results by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
+    var searchPage by remember { mutableIntStateOf(1) }
+    var hasMore by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -181,7 +183,7 @@ fun SourceBrowseScreen(
         openManga(manga)
     }
 
-    fun runSearch() {
+    fun runSearch(loadMore: Boolean = false) {
         if (query.isBlank()) { message = "Enter a title to search."; return }
         val readableOrCatalogProviders = if (selectedProvider != null) listOf(selectedProvider!!) else
             providers.filter { provider ->
@@ -189,16 +191,17 @@ fun SourceBrowseScreen(
             }
         val active = readableOrCatalogProviders
         if (active.isEmpty()) { message = "Enable a native source in Directory first."; return }
+        val page = if (loadMore) searchPage + 1 else 1
         scope.launch {
             busy = true
             message = null
-            results = emptyList()
+            if (!loadMore) results = emptyList()
             val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
             try {
                 val batches = active.chunked(4).flatMap { group ->
                     group.map { provider -> async {
                         try {
-                            val found = provider.search(query)
+                            val found = provider.search(query, page)
                             recordStage(provider.id, SourceVerificationStage.ENDPOINT, true, "Search endpoint responded")
                             if (found.isNotEmpty()) {
                                 recordStage(provider.id, SourceVerificationStage.SEARCH, true, "${found.size} search results parsed")
@@ -212,9 +215,15 @@ fun SourceBrowseScreen(
                         }
                     } }.awaitAll()
                 }
-                results = batches.flatten().distinctBy { it.sourceId + ":" + it.id }
+                val incoming = batches.flatten()
+                val merged = (if (loadMore) results + incoming else incoming)
+                    .distinctBy { it.sourceId + ":" + it.id }
                     .sortedBy { it.title.lowercase(Locale.ROOT) }
-                if (results.isEmpty()) {
+                results = merged
+                searchPage = page
+                // Offer "Load more" only when this page produced new titles.
+                hasMore = incoming.isNotEmpty()
+                if (merged.isEmpty()) {
                     val reason = failures.firstOrNull()
                     message = if (reason.isNullOrBlank())
                         "No native results. A source may use an unsupported template, be unavailable, or require authorization."
@@ -327,63 +336,16 @@ fun SourceBrowseScreen(
         when {
             selectedManga != null -> {
                 val manga = detail ?: selectedManga!!
-                val detailSource = allEntries.firstOrNull { it.id == manga.sourceId }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.Top) {
-                    MangaCover(manga, detailSource?.url, Modifier.size(112.dp, 152.dp).clip(RoundedCornerShape(8.dp)))
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(manga.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(manga.sourceName, color = BrowseAccent)
-                        if (!manga.status.isNullOrBlank()) Text(manga.status, color = BrowseMuted)
-                        if (manga.authors.isNotEmpty()) Text(manga.authors.joinToString(), color = BrowseMuted, style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { scope.launch { persistManga(manga); message = "Added to Library." } }, modifier = Modifier.padding(top = 8.dp)) {
-                            Icon(Icons.Default.BookmarkAdd, null); Spacer(Modifier.width(6.dp)); Text("Add to Library")
-                        }
-                    }
-                }
-                if (manga.genres.isNotEmpty()) Text(manga.genres.joinToString(" · "), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
-                if (manga.description.isNotBlank()) Text(plainText(manga.description), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = BrowseMuted, maxLines = 6)
-                if (detailSource?.canAttemptReading == true && !detailSource.canReadChapters) {
-                    Text("Experimental native reader: this adapter can fetch chapter images, but the source has not passed every verification stage. Failures stay in Shirowa and show a clear message.",
-                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Color(0xFFE0B66D), style = MaterialTheme.typography.bodySmall)
-                } else if (chapters.isNotEmpty()) {
-                    Text("Chapters are fetched by Shirowa's native adapter and rendered in the native reader.",
-                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = BrowseMuted, style = MaterialTheme.typography.bodySmall)
-                }
-                Text("Chapters (${chapters.size})", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold)
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (!busy && chapters.isEmpty()) {
-                    Text(
-                        message ?: "No chapters available yet.",
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-                        color = BrowseMuted,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-                LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(chapters, key = { it.id }) { chapter ->
-                        val sourceEntry = allEntries.firstOrNull { it.id == manga.sourceId }
-                        val providerAvailable = providers.any { it.id == manga.sourceId }
-                        val mode = SourceReaderPolicy.mode(
-                            sourceEntry, providerAvailable, chapter.url ?: chapter.id,
-                            sourceEntry?.url ?: manga.sourceUrl
-                        )
-                        Row(Modifier.fillMaxWidth().background(BrowsePanel, RoundedCornerShape(10.dp))
-                            .clickable(enabled = !busy && mode == SourceReaderPolicy.Mode.NATIVE) {
-                                readChapter(manga, chapter)
-                            }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(chapter.name, fontWeight = FontWeight.Medium)
-                                chapter.language?.takeIf { it.isNotBlank() }?.let { Text(it, color = BrowseMuted, style = MaterialTheme.typography.labelSmall) }
-                            }
-                            when {
-                                mode == SourceReaderPolicy.Mode.NONE -> Icon(Icons.Default.Lock, "No native reader for this chapter", tint = BrowseMuted)
-                                sourceEntry?.canReadChapters == true -> Icon(Icons.Default.PlayArrow, "Verified native reader", tint = BrowseAccent)
-                                else -> Icon(Icons.Default.PlayArrow, "Try experimental native reader", tint = Color(0xFFE0B66D))
-                            }
-                        }
-                    }
-                }
+                OnlineMangaDetailScreen(
+                    manga = manga,
+                    repository = repository,
+                    providers = providers,
+                    entries = allEntries,
+                    onBack = { returnToSearch() },
+                    onOpenReader = onOpenOnlineReader ?: { _, _ -> },
+                    onAddToLibrary = { _ -> },
+                    scope = scope
+                )
             }
             else -> {
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -544,10 +506,18 @@ fun SourceBrowseScreen(
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(manga.title, fontWeight = FontWeight.SemiBold)
+                                        manga.altTitles.firstOrNull()?.let { Text(it, color = BrowseMuted, maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                                         Text(manga.sourceName, color = BrowseAccent, style = MaterialTheme.typography.labelSmall)
                                         Text(plainText(manga.description), color = BrowseMuted, maxLines = 2, style = MaterialTheme.typography.bodySmall)
                                     }
                                     Icon(Icons.Default.ChevronRight, null, tint = BrowseMuted)
+                                }
+                            }
+                            if (hasMore && results.isNotEmpty() && !busy) {
+                                item(key = "load-more") {
+                                    androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                                        OutlinedButton(onClick = { runSearch(loadMore = true) }) { Text("Load more") }
+                                    }
                                 }
                             }
                         }

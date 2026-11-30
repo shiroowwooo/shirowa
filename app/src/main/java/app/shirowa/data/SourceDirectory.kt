@@ -106,20 +106,66 @@ object SourceDirectory {
         community("MangaHihi", "https://mangahihi.com/")
 
         // Group and scanlation directory entries remain experimental until individually validated.
-        group("Asura Scans", "https://asurascans.com/"); group("Reaper Scans", "https://reaperscans.com/")
-        group("Flame Comics", "https://flamecomics.com/"); group("Luminous Scans", "https://luminousscans.com/")
-        group("Void Scans", "https://void-scans.com/"); group("Reset Scans", "https://reset-scans.com/")
-        group("Leviatan Scans", "https://leviatanscans.com/"); group("Alpha Scans", "https://alphascans.org/")
-        group("Immortal Updates", "https://immortalupdates.com/"); group("Night Scans", "https://nightscans.net/")
-        group("Zero Scans", "https://zeroscans.com/"); group("Realm Scans", "https://realmscans.com/")
-        group("Asura Light", "https://asuralight.com/"); group("MangaLife", "https://manga4life.com/")
-        group("KunManga", "https://kunmanga.com/"); group("Harimanga", "https://harimanga.com/")
-        group("ManhuaPlus", "https://manhuaplus.org/"); group("ManhuaUS", "https://manhuaus.com/")
+        // Dedicated API providers (individually implemented)
+        add(SourceEntry(
+            "reaperscans", "Reaper Scans", "https://reaperscans.com/", SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+            note = "Dedicated public JSON API adapter; native chapter reading is verified after an in-app end-to-end test.",
+            status = SourceImplementationStatus.DEDICATED_API,
+            capabilities = mangaDexCapabilities,
+            readingVerified = false,
+            safeContentAccess = true
+        ))
+        add(SourceEntry(
+            "flamecomics", "Flame Comics", "https://flamecomics.com/", SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+            note = "Dedicated HTML parser adapter; native chapter reading is verified after an in-app end-to-end test.",
+            status = SourceImplementationStatus.DEDICATED_API,
+            capabilities = mangaDexCapabilities,
+            readingVerified = false,
+            safeContentAccess = true
+        ))
+        add(SourceEntry(
+            "luminousscans", "Luminous Scans", "https://luminousscans.com/", SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+            note = "Dedicated public JSON API adapter; native chapter reading is verified after an in-app end-to-end test.",
+            status = SourceImplementationStatus.DEDICATED_API,
+            capabilities = mangaDexCapabilities,
+            readingVerified = false,
+            safeContentAccess = true
+        ))
+        add(SourceEntry(
+            "voidscans", "Void Scans", "https://void-scans.com/", SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+            note = "Dedicated public JSON API adapter; native chapter reading is verified after an in-app end-to-end test.",
+            status = SourceImplementationStatus.DEDICATED_API,
+            capabilities = mangaDexCapabilities,
+            readingVerified = false,
+            safeContentAccess = true
+        ))
+        add(SourceEntry(
+            "manhuaplus", "ManhuaPlus", "https://manhuaplus.org/", SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+            note = "Dedicated HTML parser adapter; native chapter reading is verified after an in-app end-to-end test.",
+            status = SourceImplementationStatus.DEDICATED_API,
+            capabilities = mangaDexCapabilities,
+            readingVerified = false,
+            safeContentAccess = true
+        ))
+        add(SourceEntry(
+            "toonily", "Toonily", "https://toonily.com/", SourceCategory.SCANLATION, SourceMode.NATIVE_API,
+            note = "Dedicated HTML parser adapter; native chapter reading is verified after an in-app end-to-end test.",
+            status = SourceImplementationStatus.DEDICATED_API,
+            capabilities = mangaDexCapabilities,
+            readingVerified = false,
+            safeContentAccess = true
+        ))
+        group("Reset Scans", "https://reset-scans.com/"); group("Leviatan Scans", "https://leviatanscans.com/")
+        group("Alpha Scans", "https://alphascans.org/"); group("Immortal Updates", "https://immortalupdates.com/")
+        group("Night Scans", "https://nightscans.net/"); group("Zero Scans", "https://zeroscans.com/")
+        group("Realm Scans", "https://realmscans.com/"); group("Asura Light", "https://asuralight.com/")
+        group("MangaLife", "https://manga4life.com/"); group("KunManga", "https://kunmanga.com/")
+        group("Harimanga", "https://harimanga.com/"); group("ManhuaUS", "https://manhuaus.com/")
         group("ManhuaScan", "https://manhuascan.com/"); group("ManhwaClan", "https://manhwaclan.com/")
         group("Manhwa18", "https://manhwa18.cc/"); group("Webtoon.xyz", "https://webtoon.xyz/")
-        group("Toonily", "https://toonily.com/"); group("MangaSY", "https://mangasy.com/")
-        group("MangaRaw", "https://mangaraw.to/"); group("Rawkuma", "https://rawkuma.com/")
-        group("Korean Webtoons", "https://www.mangaupdates.com/"); group("Scanlation Wiki", "https://www.mangaupdates.com/groups.html")
+        group("MangaSY", "https://mangasy.com/"); group("MangaRaw", "https://mangaraw.to/")
+        group("Rawkuma", "https://rawkuma.com/"); group("Korean Webtoons", "https://www.mangaupdates.com/")
+        group("Scanlation Wiki", "https://www.mangaupdates.com/groups.html")
         group("Bored Corona Kids", "https://boredcoronakids.com/"); group("Gourmet Scans", "https://gourmetscans.net/")
         group("Cursed Speech", "https://cursed-speech.com/"); group("Dragon Tea", "https://dragontea.ink/")
         group("Trinitia Scans", "https://trinitiascans.com/"); group("SushiScan", "https://sushiscan.net/")

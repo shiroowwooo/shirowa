@@ -278,6 +278,11 @@ fun ShirowaApp(repository: LibraryRepository, preferences: ReaderPreferences) {
                                 selected = item
                                 requestedChapterId = chapterId
                                 reading = true
+                            },
+                            onOpenOnlineReader = { item, chapterId ->
+                                selected = item
+                                requestedChapterId = chapterId
+                                reading = true
                             }
                         )
                         "History" -> HistoryScreen(history, Modifier.padding(padding), onSelect = { selected = it })

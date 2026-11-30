@@ -14,17 +14,21 @@ class MangaDexProvider : SourceProvider {
     private val api = "https://api.mangadex.org"
     private val coverBase = "https://uploads.mangadex.org/covers"
 
-    override suspend fun search(query: String): List<SourceTitle> = withContext(Dispatchers.IO) {
+    override suspend fun search(query: String, page: Int): List<SourceTitle> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "Enter a title to search." }
         val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val safePage = page.coerceAtLeast(1)
+        val offset = (safePage - 1) * SEARCH_PAGE_SIZE
         // MangaDex content-rating filter is explicit: never query mature/erotica/pornographic titles.
-        val json = getJson("$api/manga?title=$q&limit=30&contentRating[]=safe&includes[]=cover_art&order[relevance]=desc")
+        val json = getJson("$api/manga?title=$q&limit=$SEARCH_PAGE_SIZE&offset=$offset&contentRating[]=safe&includes[]=cover_art&order[relevance]=desc")
         parseFeed(json)
     }
 
     /** Followed-count ordering is MangaDex's public popularity feed, safe-filtered like search. */
-    override suspend fun recommended(): List<SourceTitle> = withContext(Dispatchers.IO) {
-        val json = getJson("$api/manga?limit=40&contentRating[]=safe&includes[]=cover_art&order[followedCount]=desc")
+    override suspend fun recommended(page: Int): List<SourceTitle> = withContext(Dispatchers.IO) {
+        val safePage = page.coerceAtLeast(1)
+        val offset = (safePage - 1) * FEED_PAGE_SIZE
+        val json = getJson("$api/manga?limit=$FEED_PAGE_SIZE&offset=$offset&contentRating[]=safe&includes[]=cover_art&order[followedCount]=desc")
         parseFeed(json)
     }
 
@@ -52,11 +56,16 @@ class MangaDexProvider : SourceProvider {
                     }
                 }
                 if (title.isBlank()) continue
+                val altTitles = collectAltTitles(attrs, title)
+                val (authors, artist) = collectContributors(item)
                 add(SourceTitle(
                     id, title, description,
                     coverFile?.takeIf { it.isNotBlank() }?.let { "$coverBase/$id/$it.256.jpg" },
                     sourceId = this@MangaDexProvider.id, sourceName = displayName,
                     sourceUrl = "https://mangadex.org/title/$id",
+                    authors = authors,
+                    artist = artist,
+                    altTitles = altTitles,
                     chapterCount = attrs.optInt("lastChapter").takeIf { it > 0 },
                     latestChapter = attrs.optString("lastChapter").takeIf { it.isNotBlank() }
                 ))
@@ -83,12 +92,15 @@ class MangaDexProvider : SourceProvider {
         val description = descriptionObject?.optString("en")?.takeIf { it.isNotBlank() } ?: manga.description
         val relationships = item.optJSONArray("relationships")
         val authors = mutableListOf<String>()
+        val artists = mutableListOf<String>()
         var coverFile: String? = null
         if (relationships != null) for (index in 0 until relationships.length()) {
             val relation = relationships.optJSONObject(index) ?: continue
             when (relation.optString("type")) {
-                "author", "artist" -> relation.optJSONObject("attributes")?.optString("name")
+                "author" -> relation.optJSONObject("attributes")?.optString("name")
                     ?.takeIf { it.isNotBlank() }?.let(authors::add)
+                "artist" -> relation.optJSONObject("attributes")?.optString("name")
+                    ?.takeIf { it.isNotBlank() }?.let(artists::add)
                 "cover_art" -> coverFile = relation.optJSONObject("attributes")?.optString("fileName")
                     ?.takeIf { it.isNotBlank() }
             }
@@ -98,7 +110,9 @@ class MangaDexProvider : SourceProvider {
             description = description,
             coverUrl = coverFile?.let { "$coverBase/$titleId/$it.512.jpg" } ?: manga.coverUrl,
             status = attrs.optString("status").takeIf { it.isNotBlank() } ?: manga.status,
-            authors = authors.distinct()
+            authors = authors.distinct(),
+            artist = artists.distinct(),
+            altTitles = collectAltTitles(attrs, title)
         )
     }
 
@@ -202,5 +216,37 @@ class MangaDexProvider : SourceProvider {
         throw lastFailure ?: IllegalStateException("MangaDex API request failed.")
     }
 
-    private companion object { const val MAX_RETRIES = 2 }
+
+    private fun collectAltTitles(attrs: org.json.JSONObject, primaryTitle: String): List<String> {
+        val alt = attrs.optJSONArray("altTitles") ?: return emptyList()
+        val primary = primaryTitle.trim()
+        return buildList {
+            for (i in 0 until alt.length()) {
+                val obj = alt.optJSONObject(i) ?: continue
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val v = obj.optString(keys.next()).trim()
+                    if (v.isNotBlank() && v != primary && v !in this) add(v)
+                }
+            }
+        }
+    }
+
+    private fun collectContributors(item: org.json.JSONObject): Pair<List<String>, List<String>> {
+        val rels = item.optJSONArray("relationships") ?: return emptyList<String>() to emptyList()
+        val authors = mutableListOf<String>(); val artists = mutableListOf<String>()
+        for (i in 0 until rels.length()) {
+            val rel = rels.optJSONObject(i) ?: continue
+            val name = rel.optJSONObject("attributes")?.optString("name")?.trim().orEmpty()
+            if (name.isBlank()) continue
+            when (rel.optString("type")) { "author" -> authors += name; "artist" -> artists += name }
+        }
+        return authors.distinct() to artists.distinct()
+    }
+
+    private companion object {
+        const val MAX_RETRIES = 2
+        const val SEARCH_PAGE_SIZE = 30
+        const val FEED_PAGE_SIZE = 40
+    }
 }

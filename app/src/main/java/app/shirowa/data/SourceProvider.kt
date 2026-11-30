@@ -13,6 +13,8 @@ data class MangaItem(
     val sourceUrl: String? = null,
     val status: String? = null,
     val authors: List<String> = emptyList(),
+    val artist: List<String> = emptyList(),
+    val altTitles: List<String> = emptyList(),
     val genres: List<String> = emptyList(),
     val latestChapter: String? = null,
     val rating: String? = null,
@@ -50,17 +52,19 @@ enum class SourceImplementationStatus {
 interface SourceProvider {
     val id: String
     val displayName: String
-    suspend fun search(query: String): List<MangaItem>
+
+    /** Online catalog search; independent of the local Library. [page] is 1-based. */
+    suspend fun search(query: String, page: Int = 1): List<MangaItem>
     suspend fun details(manga: MangaItem): MangaItem = manga
     suspend fun chapters(titleId: String): List<ChapterItem>
     suspend fun pages(chapterId: String): List<PageItem>
 
     /**
-     * Popular/trending/featured catalog shown as soon as a source is selected.
+     * Popular/trending/featured catalog shown as soon as a source is selected. [page] is 1-based.
      * Adapters without a dedicated feed leave the default empty; the repository
      * then runs a canonical query and finally falls back to curated cards.
      */
-    suspend fun recommended(): List<MangaItem> = emptyList()
+    suspend fun recommended(page: Int = 1): List<MangaItem> = emptyList()
 }
 
 enum class SourceCategory { OFFICIAL, COMMUNITY, SCANLATION }

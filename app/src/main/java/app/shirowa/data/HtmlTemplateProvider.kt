@@ -33,14 +33,16 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
     private val cardSelector =
         ".c-tabs-item__content, .page-item-detail, .manga, .manga-card, .manga-item, .series-card, .list-truyen-item-wrap, .story_item, .bs, .bsx, .utao, .unit, .post-item, .item-thumb, .item, .search-item, .book-item, .series-item"
 
-    override suspend fun search(query: String): List<MangaItem> = withContext(Dispatchers.IO) {
+    override suspend fun search(query: String, page: Int): List<MangaItem> = withContext(Dispatchers.IO) {
         require(query.isNotBlank()) { "Enter a title to search." }
         val encoded = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+        val safePage = page.coerceAtLeast(1)
+        val pageSuffix = if (safePage > 1) "&paged=$safePage" else ""
         val candidates = listOf(
-            "$root/?s=$encoded&post_type=wp-manga",
-            "$root/?s=$encoded",
-            "$root/search/$encoded/",
-            "$root/?s=$encoded&post_type=post"
+            "$root/?s=$encoded&post_type=wp-manga$pageSuffix",
+            "$root/?s=$encoded$pageSuffix",
+            "$root/search/$encoded/".let { if (safePage > 1) "$root/search/$encoded/page/$safePage/" else it },
+            "$root/?s=$encoded&post_type=post$pageSuffix"
         ).distinct()
         var lastFailure: Exception? = null
         for (address in candidates) {
@@ -58,7 +60,7 @@ class HtmlTemplateProvider(private val entry: SourceEntry) : SourceProvider {
     }
 
     /** Common server-rendered popular/trending paths across Madara and MangaStream themes. */
-    override suspend fun recommended(): List<MangaItem> = withContext(Dispatchers.IO) {
+    override suspend fun recommended(page: Int): List<MangaItem> = withContext(Dispatchers.IO) {
         val paths = listOf(
             "/manga/?order=popular", "/manga/?order=views", "/manga-page/?order=popular",
             "/mangas/?order=popular", "/series/?order=popular", "/?order=popular",
@@ -260,6 +262,15 @@ object SourceProviderRegistry {
     fun providers(entries: List<SourceEntry> = SourceDirectory.entries): List<SourceProvider> = buildList {
         add(MangaDexProvider())
         if (entries.any { it.id == "asura-scans" }) add(AsuraComicsProvider())
+        if (entries.any { it.id == "comick" }) add(ComicKProvider())
+        if (entries.any { it.id == "mangafire" }) add(MangaFireProvider())
+        if (entries.any { it.id == "weebcentral" }) add(WeebCentralProvider())
+        if (entries.any { it.id == "toonily" }) add(ToonilyProvider())
+        if (entries.any { it.id == "flamecomics" }) add(FlameComicsProvider())
+        if (entries.any { it.id == "reaperscans" }) add(ReaperScansProvider())
+        if (entries.any { it.id == "luminousscans" }) add(LuminousScansProvider())
+        if (entries.any { it.id == "voidscans" }) add(VoidScansProvider())
+        if (entries.any { it.id == "manhuaplus" }) add(ManhuaPlusProvider())
         entries.filter { it.mode == SourceMode.NATIVE_PARSER && it.canSearch }
             .forEach { entry -> add(HtmlTemplateProvider(entry)) }
     }.distinctBy { it.id }
