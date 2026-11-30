@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
 
 /** MangaDex public API adapter. Uses official API endpoints; no HTML scraping or auth bypass. */
 class MangaDexProvider : SourceProvider {
@@ -60,7 +61,7 @@ class MangaDexProvider : SourceProvider {
                 val (authors, artist) = collectContributors(item)
                 add(SourceTitle(
                     id, title, description,
-                    coverFile?.takeIf { it.isNotBlank() }?.let { "$coverBase/$id/$it.256.jpg" },
+                    coverFile?.takeIf { it.isNotBlank() }?.let { buildCoverUrl(id, it, 256) },
                     sourceId = this@MangaDexProvider.id, sourceName = displayName,
                     sourceUrl = "https://mangadex.org/title/$id",
                     authors = authors,
@@ -108,7 +109,7 @@ class MangaDexProvider : SourceProvider {
         manga.copy(
             title = title,
             description = description,
-            coverUrl = coverFile?.let { "$coverBase/$titleId/$it.512.jpg" } ?: manga.coverUrl,
+            coverUrl = coverFile?.let { buildCoverUrl(titleId, it, 512) } ?: manga.coverUrl,
             status = attrs.optString("status").takeIf { it.isNotBlank() } ?: manga.status,
             authors = authors.distinct(),
             artist = artists.distinct(),
@@ -248,5 +249,12 @@ class MangaDexProvider : SourceProvider {
         const val MAX_RETRIES = 2
         const val SEARCH_PAGE_SIZE = 30
         const val FEED_PAGE_SIZE = 40
+    }
+
+    private fun buildCoverUrl(mangaId: String, coverFile: String, size: Int): String {
+        // coverFile from MangaDex includes extension (e.g., "abc123.jpg")
+        // Correct format: https://uploads.mangadex.org/covers/{mangaId}/{coverFileWithoutExt}.{size}.jpg
+        val nameWithoutExt = coverFile.substringBeforeLast('.', coverFile)
+        return "$coverBase/$mangaId/$nameWithoutExt.$size.jpg"
     }
 }
