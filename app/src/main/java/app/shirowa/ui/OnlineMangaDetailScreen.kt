@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.shirowa.data.*
+import app.shirowa.importer.OfflinePageDownloader
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -43,6 +45,7 @@ fun OnlineMangaDetailScreen(
     onAddToLibrary: (LibraryItem) -> Unit,
     scope: kotlinx.coroutines.CoroutineScope
 ) {
+    val context = LocalContext.current
     var detail by remember { mutableStateOf<MangaItem>(manga) }
     var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -156,9 +159,23 @@ fun OnlineMangaDetailScreen(
                     sourceUrl = libraryItem.sourceUrl
                 )
 
-                // For online reading, we don't download - just pass page URLs to reader
-                // The reader will handle streaming
-                onOpenReader(saved, chapter.id)
+                // Download chapter pages for native reader (same as SourceBrowseScreen.readChapter)
+                val localChapterId = stableId("chapter", manga.sourceId, chapter.id).take(72)
+                val files = OfflinePageDownloader(context.filesDir).downloadChapter(localChapterId, pageItems)
+                require(files.isNotEmpty()) { "No chapter pages could be downloaded. The source may block image requests or use an unsupported page host." }
+
+                val previousChapter = repository.getChapters(libraryItem.id).firstOrNull { it.id == localChapterId }
+                val chapterRow = ChapterEntity(
+                    id = localChapterId,
+                    mangaId = libraryItem.id,
+                    name = chapter.name,
+                    pagePaths = files.joinToString("\n") { it.absolutePath },
+                    currentPage = previousChapter?.currentPage ?: 0,
+                    importedAt = previousChapter?.importedAt ?: System.currentTimeMillis()
+                )
+                repository.addChapterToManga(chapterRow)
+                message = null
+                onOpenReader(saved, localChapterId)
             } catch (e: Exception) {
                 message = e.message ?: "Could not open this chapter."
             } finally {
